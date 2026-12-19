@@ -67,13 +67,50 @@ dotgen development                             # generate .env, env.d.ts, and en
 | `dotgen <env>` | Generates the project in the current folder. |
 | `dotgen <project> <env>` | Generates that project. |
 | `dotgen all <env>` | Generates that environment for every project. |
-| `dotgen check` | Validates everything without writing: schema, names, conflicts, paths, and stale `env.d.ts` files. |
+| `dotgen check [project]` | Validates everything without writing: schema, names, conflicts, paths, stale generated files, and variables missing in some environments. Exits non-zero on errors. |
+| `dotgen list [project]` | Projects, targets, environments, variables (never values), and ports. |
+| `dotgen get <project> <target> <NAME>` | One variable's metadata: type, length, short hash, source. `--reveal` prints non-secret values. |
+| `dotgen set <project> <target> <NAME> <value>` | Sets a non-secret value in the config. `--secret` asks for the value at the terminal. |
+| `dotgen skill install` | Installs the AI-agent skill into `~/.claude/skills/dotgen`. |
 | `dotgen ports` | Shows the port table and flags collisions. |
 | `dotgen ports <project> <seed>` | Sets a project's port seed, and fails without writing if it collides. |
 | `dotgen share` | Moves values repeated across projects into `shared`. |
 | `dotgen import <file \| folder> [env]` | Imports existing `.env` files into the config. |
 
-Flags: `--dry-run` shows what would be written, `--force` allows overwriting files dotgen didn't generate, and `-v` shows values (secrets only by length).
+Flags: `--json` (on `check`, `list`, `get`, `set`), `--env <env>` (default `development`, on `get` and `set`), `--dry-run` shows what would be written, `--force` allows overwriting files dotgen didn't generate, and `-v` shows values (secrets only by length).
+
+## Using dotgen from AI agents
+
+An agent that reads `.env` files sees every secret, and one that writes them skips the types and the port checks. With dotgen it never has to open them: `.env*` stays blocked, and the agent works through commands that can't reveal a secret.
+
+```sh
+dotgen skill install                         # copy the skill to ~/.claude/skills/dotgen (--print to just show it)
+dotgen list myapp --json                     # targets, variables, types, secret or not, source, ports
+dotgen check --json                          # what's missing or wrong; exit 1 on errors
+dotgen get myapp backend DATABASE_PORT --json            # type, length, short sha256, never the value
+dotgen get myapp backend DATABASE_PORT --reveal          # the value, non-secrets only
+dotgen set myapp backend DATABASE_PORT 1500              # edits config.ts surgically
+dotgen set --secret myapp backend DATABASE_PASSWORD      # prompts, hidden: only a person at a terminal can type it
+```
+
+**What counts as a secret.** A variable is secret when its name contains `PASS`, `PWD`, `SECRET`, `TOKEN`, `KEY`, `CREDENTIAL`, `PRIVATE`, `DSN` or `CONNECTION`, when its value is a URL with credentials (`smtp://user:password@host`), or when its field is in the config's `secret` list (`secret: ["backend.database.user"]`; a prefix covers everything below it). `dotgen set --secret` adds the field to that list when the name doesn't already say so.
+
+**What agents can't do.**
+
+- No command, flag, or environment variable prints a secret: `get --reveal` fails on one, and `list`, `get`, `check`, `set`, and every error show at most its length. As a last guard, known secret values are masked in all output of these commands, and quoted text in parse errors is dropped.
+- `set` refuses a secret value as an argument. `set --secret` doesn't accept the value as an argument or from a pipe either: it prompts on the terminal (masked) and, without one, fails and tells the agent to ask the user to run it.
+- `get` shows a 12-hex sha256 so values can be compared without seeing them. That is enough to confirm a guess at a weak password, so don't rely on it for low-entropy secrets.
+
+**`--json` output.** No colors, always valid JSON, and errors are `{"error": {"code", "message"}}` with exit code 1.
+
+| Command | Shape |
+|---|---|
+| `list` | `{"projects": [{"name", "path", "seed", "ports": {"backend": 5011}, "environments": ["development"], "targets": [{"name", "dir", "loader", "variables": [{"name", "path", "secret", "environments": {"development": {"hasValue", "type", "source"}}}]}]}]}`; `source` is `shared`, `project` or `derived`. |
+| `get` | `{"project", "target", "env", "name", "present", "secret", "type", "length", "hash", "source"}` plus `"value"` with `--reveal`; a variable that isn't set is `{"present": false}`. |
+| `set` | `{"project", "target", "env", "name", "secret", "type", "length", "changed", "created", "dryRun", "next"}` plus `"value"` for non-secrets; `next` is the command that regenerates the files. |
+| `check` | `{"ok", "errors", "warnings", "issues": [{"code", "severity", "message", "project?", "env?", "target?", "variable?"}]}`; codes: `port_conflict`, `unique_conflict`, `path_missing`, `unsafe_value`, `stale_env`, `stale_types`, `missing_variable` (warning), `type_mismatch` (warning), `repeated_value` (warning). |
+
+Error codes include `usage`, `config_missing`, `config_load`, `config_invalid`, `project_not_found`, `target_not_found`, `env_not_found`, `variable_not_found`, `invalid_value`, `secret_value`, `secret_variable`, `secret_argument` and `no_tty`.
 
 ## Config
 
