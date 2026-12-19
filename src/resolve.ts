@@ -3,7 +3,7 @@ import { DotgenError } from "./errors.ts"
 import { mergeTargets } from "./merge.ts"
 import { projectPorts } from "./ports.ts"
 import type { Config, Project } from "./schema.ts"
-import type { Tree } from "./types.ts"
+import type { ResolvedLayers, Tree } from "./types.ts"
 
 // Every environment that exists for a project: its own and those in `shared`.
 export function availableEnvs(config: Config, project: Project): string[] {
@@ -26,13 +26,13 @@ function assertTargets(name: string, project: Project, layer: Record<string, Tre
 	}
 }
 
-// Final values per target: `shared.<env>` → `derive(context)` → `projects.<p>.<env>`.
-// Only includes the project's targets; anything `shared` defines for other targets is ignored.
-export function resolveProject(config: Config, name: string, env: string): Record<string, Tree> {
+// Each layer on its own, plus the merge: `shared.<env>` → `derive(context)` → `projects.<p>.<env>`.
+// `merged` only includes the project's targets; anything `shared` defines for other targets is ignored.
+export function resolveLayers(config: Config, name: string, env: string): ResolvedLayers {
 	const project = getProject(config, name)
 	const envs = availableEnvs(config, project)
 	if (!envs.includes(env)) {
-		throw new DotgenError(`Environment "${env}" doesn't exist for ${name}. Environments: ${envs.join(", ") || "(none)"}.`)
+		throw new DotgenError(`Environment "${env}" doesn't exist for ${name}. Environments: ${envs.join(", ") || "(none)"}.`, "env_not_found")
 	}
 
 	const shared = config.shared?.[env]
@@ -48,5 +48,9 @@ export function resolveProject(config: Config, name: string, env: string): Recor
 	for (const target of Object.keys(project.targets)) {
 		result[target] = merged[target] ?? {}
 	}
-	return result
+	return { shared, derived, own, merged: result }
+}
+
+export function resolveProject(config: Config, name: string, env: string): Record<string, Tree> {
+	return resolveLayers(config, name, env).merged
 }

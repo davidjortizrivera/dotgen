@@ -4,6 +4,7 @@ import { join, resolve, sep } from "node:path"
 import { pathToFileURL } from "node:url"
 import type { z } from "zod"
 import { DotgenError } from "./errors.ts"
+import { redactQuoted } from "./redact.ts"
 import { config as configSchema, reserved, type Config, type Project } from "./schema.ts"
 
 export function configDir(): string {
@@ -45,7 +46,7 @@ function formatIssues(error: z.ZodError): string {
 export function parseConfig(value: unknown, file = configPath()): Config {
 	const result = configSchema.safeParse(value)
 	if (!result.success) {
-		throw new DotgenError(`${file} doesn't match the schema:\n${formatIssues(result.error)}`)
+		throw new DotgenError(`${file} doesn't match the schema:\n${formatIssues(result.error)}`, "config_invalid")
 	}
 	return result.data
 }
@@ -54,7 +55,7 @@ let loads = 0
 
 export async function loadConfig(file = configPath()): Promise<Config> {
 	if (!existsSync(file)) {
-		throw new DotgenError(`${file} doesn't exist. Create it with \`dotgen init\`.`)
+		throw new DotgenError(`${file} doesn't exist. Create it with \`dotgen init\`.`, "config_missing")
 	}
 	let module: { default?: unknown }
 	try {
@@ -63,10 +64,10 @@ export async function loadConfig(file = configPath()): Promise<Config> {
 		module = await import(`${pathToFileURL(file).href}?load=${++loads}`)
 	} catch (error) {
 		const reason = error instanceof Error ? error.message : String(error)
-		throw new DotgenError(`Couldn't load ${file}:\n  ${reason}`)
+		throw new DotgenError(`Couldn't load ${file}:\n  ${redactQuoted(reason)}`, "config_load")
 	}
 	if (module.default === undefined) {
-		throw new DotgenError(`${file} has no \`export default defineConfig({ … })\`.`)
+		throw new DotgenError(`${file} has no \`export default defineConfig({ … })\`.`, "config_load")
 	}
 	return parseConfig(module.default, file)
 }
@@ -80,7 +81,7 @@ export function getProject(config: Config, name: string): Project {
 	const project = config.projects[name]
 	if (!project) {
 		const known = Object.keys(config.projects).join(", ") || "(none)"
-		throw new DotgenError(`Project "${name}" doesn't exist. Projects: ${known}.`)
+		throw new DotgenError(`Project "${name}" doesn't exist. Projects: ${known}.`, "project_not_found")
 	}
 	return project
 }

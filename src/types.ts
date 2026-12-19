@@ -119,7 +119,7 @@ export interface TextEdit {
 
 export type ImportChange =
 	| { kind: "added"; name: string; value: Scalar }
-	| { kind: "updated"; name: string; value: Scalar; previous: Scalar }
+	| { kind: "updated"; name: string; path: string[]; value: Scalar; previous: Scalar }
 	| { kind: "unchanged"; name: string }
 	// Already produced by `shared` or `derive` with the same value.
 	| { kind: "covered"; name: string }
@@ -156,4 +156,135 @@ export interface Entry {
 	path: string[]
 	name: string
 	value: Scalar
+}
+
+export interface ResolvedLayers {
+	shared: Record<string, Tree> | undefined
+	derived: Record<string, Tree> | undefined
+	own: Record<string, Tree> | undefined
+	merged: Record<string, Tree>
+}
+
+export type VariableSource = "shared" | "project" | "derived"
+
+export interface VariableEnvInfo {
+	hasValue: boolean
+	type?: ScalarType
+	source?: VariableSource
+}
+
+export interface VariableInfo {
+	name: string
+	path: string[]
+	secret: boolean
+	environments: Record<string, VariableEnvInfo>
+}
+
+export interface TargetInfo {
+	name: string
+	dir: string
+	loader: string
+	variables: VariableInfo[]
+}
+
+export interface ProjectInfo {
+	name: string
+	path: string
+	seed: number | null
+	ports: Record<string, number>
+	environments: string[]
+	targets: TargetInfo[]
+}
+
+export interface ListResult {
+	projects: ProjectInfo[]
+}
+
+export interface GetResult {
+	project: string
+	target: string
+	env: string
+	name: string
+	present: boolean
+	secret?: boolean
+	type?: ScalarType
+	length?: number
+	hash?: string
+	source?: VariableSource
+	value?: Scalar
+}
+
+export interface SetResult {
+	project: string
+	target: string
+	env: string
+	name: string
+	secret: boolean
+	type: ScalarType
+	length: number
+	changed: boolean
+	created: boolean
+	dryRun: boolean
+	next: string
+	value?: Scalar
+}
+
+export type IssueSeverity = "error" | "warning"
+
+export interface CheckIssue {
+	code: string
+	severity: IssueSeverity
+	message: string
+	project?: string
+	env?: string
+	target?: string
+	variable?: string
+}
+
+export interface CheckResult {
+	ok: boolean
+	errors: number
+	warnings: number
+	issues: CheckIssue[]
+}
+
+export interface Lookup {
+	project: string
+	target: string
+	env: string
+	name: string
+}
+
+export interface FoundVariable {
+	entry: Entry
+	source: VariableSource
+	secret: boolean
+}
+
+// Asks the person at the terminal for a secret; `undefined` if they cancel.
+export type SecretPrompt = (message: string) => Promise<string | undefined>
+
+export interface SetPlan {
+	source: string
+	result: SetResult
+}
+
+export interface SetOptions extends Lookup {
+	secret: boolean
+	dryRun: boolean
+	// Plain-text value for non-secrets; for secrets it comes from `ask`, never from an argument.
+	value?: string
+	ask?: () => Promise<string | undefined>
+}
+
+
+export interface AgentFlags {
+	json: boolean
+	reveal: boolean
+	secret: boolean
+	dryRun: boolean
+	print: boolean
+	env: string
+	to?: string
+	askSecret?: SecretPrompt
 }

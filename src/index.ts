@@ -23,6 +23,7 @@ export type ProjectInput<T> = ProjectFixed & {
 export interface ConfigInput<P> {
 	unique?: string[]
 	local?: string[]
+	secret?: string[]
 	portOffsets?: Record<string, number>
 	shared?: Record<string, TargetValues>
 	projects: { [N in keyof P]: ProjectInput<P[N]> }

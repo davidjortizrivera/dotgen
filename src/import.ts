@@ -203,7 +203,7 @@ export function planImport(config: Config, source: string, options: ImportOption
 			if (String(current.value) === raw) changes.push({ kind: "unchanged", name: variable })
 			else {
 				const value = coerceLike(raw, current.value)
-				changes.push({ kind: "updated", name: variable, value, previous: current.value })
+				changes.push({ kind: "updated", name: variable, path: current.path, value, previous: current.value })
 				setAt(updates, current.path, value)
 			}
 		} else if (resolvedEntries.has(variable) && String(resolvedEntries.get(variable)!.value) === raw) {

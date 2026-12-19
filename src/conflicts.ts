@@ -1,8 +1,10 @@
 import { DotgenError } from "./errors.ts"
+import { toEnvName } from "./names.ts"
 import { portEntries } from "./ports.ts"
 import { availableEnvs, resolveProject } from "./resolve.ts"
 import type { Config } from "./schema.ts"
 import type { Scalar, Tree } from "./types.ts"
+import { mask } from "./secrets.ts"
 
 // A port number repeated in any project (including one project's backend against another's frontend).
 export function portConflicts(config: Config): string[] {
@@ -22,7 +24,7 @@ export function portConflicts(config: Config): string[] {
 	return problems
 }
 
-function valueAt(values: Record<string, Tree>, path: string[]): Scalar | undefined {
+export function valueAt(values: Record<string, Tree>, path: string[]): Scalar | undefined {
 	let node: Scalar | Tree | undefined = values
 	for (const key of path) {
 		if (typeof node !== "object") return undefined
@@ -52,7 +54,7 @@ export function uniqueConflicts(config: Config): string[] {
 				const key = String(value)
 				const here = `projects.${name}.${env}.${field}`
 				const other = seen.get(key)
-				if (other) problems.push(`${field} repeated in ${env} (${JSON.stringify(key)}): ${other} and ${here}.`)
+				if (other) problems.push(`${field} repeated in ${env} (${mask(config, field, toEnvName(field.split(".").slice(1)), value)}): ${other} and ${here}.`)
 				else seen.set(key, here)
 			}
 		}

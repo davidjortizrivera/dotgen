@@ -46,6 +46,9 @@ export const project = z
 
 export const config = z.strictObject({
 	unique: z.array(z.string().min(1)).optional(),
+	// Fields (`backend.database.user`; a prefix covers everything below it) that are secret
+	// even when their name doesn't say so.
+	secret: z.array(z.string().min(1)).optional(),
 	// Per-project fields that `dotgen share` won't offer to move into `shared`.
 	local: z.array(z.string().min(1)).optional(),
 	// Each target's offset over `seed`; defaults to `{ backend: 1, frontend: 2 }`.

@@ -2,9 +2,10 @@ import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync, statSync } from "node:fs"
 import { relative, resolve } from "node:path"
 import { parseArgs } from "node:util"
+import { agentCommands, runAgentCommand } from "./agent.ts"
 import { configPath, detectProject, expandHome, getProject, loadConfig } from "./config.ts"
 import { DotgenError } from "./errors.ts"
-import { checkConfig, generateProject } from "./generate.ts"
+import { generateProject } from "./generate.ts"
 import { applyImport, discoverEnvFiles, envFromFileName, planImports } from "./import.ts"
 import { initConfig, permissionWarning } from "./init.ts"
 import { portRows, projectPorts, renderPorts } from "./ports.ts"
@@ -12,9 +13,10 @@ import { availableEnvs } from "./resolve.ts"
 import type { Config } from "./schema.ts"
 import { allConflicts, portConflicts } from "./conflicts.ts"
 import { configObject, parseSource, SourceEditor } from "./edit.ts"
+import { mask, matchesField } from "./secrets.ts"
 import { saveConfig } from "./save.ts"
 import { assertSameValues, findShareCandidates, planShare } from "./share.ts"
-import type { Chooser, GenerateReport, ImportOptions, ImportPlan, ShareCandidate, ShareOption, Tree, WriteStatus } from "./types.ts"
+import type { Chooser, GenerateReport, ImportOptions, ImportPlan, SecretPrompt, ShareCandidate, ShareOption, Tree, WriteStatus } from "./types.ts"
 import { display, tildePath } from "./write.ts"
 
 const usage = `Usage:
@@ -23,7 +25,15 @@ const usage = `Usage:
   dotgen <env>                    Generate the project in the current folder
   dotgen <project> <env>          Generate that project
   dotgen all <env>                Generate that environment for every project
-  dotgen check                    Validate everything without writing
+  dotgen check [project] [--json] Validate everything without writing (non-zero exit on errors)
+  dotgen list [project] [--json]  Projects, targets, environments, variables (never values), ports
+  dotgen get <project> <target> <NAME> [--env <env>] [--reveal] [--json]
+                                  A variable's metadata; --reveal prints non-secret values only
+  dotgen set <project> <target> <NAME> <value> [--env <env>]
+                                  Set a non-secret value in the config
+  dotgen set --secret <project> <target> <NAME> [--env <env>]
+                                  Same for a secret: typed hidden at the terminal, never an argument
+  dotgen skill install [--print]  Install the AI-agent skill into ~/.claude/skills/dotgen
   dotgen ports                    Show the port table per project
   dotgen ports <project> <seed> [<target>=<port> ...]
                                   Set the seed (backend = +1, frontend = +2) or explicit ports
@@ -39,7 +49,8 @@ Options:
   --dry-run   Show which files would be written, without writing
   --force     Allow overwriting files dotgen didn't generate
   -v, --verbose
-              Show values (secrets only by length) in import, share, and --dry-run`
+              Show values (secrets only by length) in import, share, and --dry-run
+  --json      Machine-readable output for check, list, get, and set (errors too: {"error": {"code", "message"}})`
 
 const statusLabel: Record<WriteStatus, string> = {
 	created: "created",
@@ -59,7 +70,7 @@ async function load(): Promise<Config> {
 	return config
 }
 
-function printReport(report: GenerateReport, root: string, dryRun: boolean, verbose: boolean) {
+function printReport(config: Config, report: GenerateReport, root: string, dryRun: boolean, verbose: boolean) {
 	console.log(`${report.project} / ${report.env}${dryRun ? " (dry-run: nothing was written)" : ""}`)
 	const width = Math.max(...report.files.map((file) => file.target.length))
 	for (const file of report.files) {
@@ -70,14 +81,14 @@ function printReport(report: GenerateReport, root: string, dryRun: boolean, verb
 	if (dryRun && verbose) {
 		for (const [target, entries] of Object.entries(report.entries)) {
 			console.log(`\n  ${target}`)
-			for (const entry of entries) console.log(`    ${entry.name}=${display(entry.name, entry.value)}`)
+			for (const entry of entries) console.log(`    ${entry.name}=${mask(config, `${target}.${entry.path.join(".")}`, entry.name, entry.value)}`)
 		}
 	}
 	for (const warning of report.warnings) warn(warning)
 }
 
 // Per-variable detail only with `--verbose`; the summary always.
-function printImport(plan: ImportPlan, dryRun: boolean, verbose: boolean) {
+function printImport(config: Config, plan: ImportPlan, dryRun: boolean, verbose: boolean) {
 	console.log(`${plan.project} / ${plan.env} / ${plan.target}${dryRun ? " (dry-run: nothing was written)" : ""}`)
 	if (plan.newProject) console.log(`  + project ${plan.project} (path ${plan.newProject.path})`)
 	if (plan.newTarget) console.log(`  + target ${plan.target} (dir ${plan.newTarget.dir}, loader ${plan.newTarget.loader}: check it)`)
@@ -87,14 +98,15 @@ function printImport(plan: ImportPlan, dryRun: boolean, verbose: boolean) {
 	for (const change of plan.changes) {
 		if (change.kind === "added") console.log(`    + ${change.name}=${display(change.name, change.value)}`)
 		if (change.kind === "updated") {
-			console.log(`    ~ ${change.name}: ${display(change.name, change.previous)} → ${display(change.name, change.value)}`)
+			const field = `${plan.target}.${change.path.join(".")}`
+			console.log(`    ~ ${change.name}: ${mask(config, field, change.name, change.previous)} → ${mask(config, field, change.name, change.value)}`)
 		}
 	}
 }
 
 function generate(config: Config, name: string, env: string, flags: { force: boolean; dryRun: boolean; verbose: boolean }) {
 	const report = generateProject(config, name, env, { force: flags.force, dryRun: flags.dryRun, source: configPath() })
-	printReport(report, resolve(expandHome(config.projects[name]!.path)), flags.dryRun, flags.verbose)
+	printReport(config, report, resolve(expandHome(config.projects[name]!.path)), flags.dryRun, flags.verbose)
 }
 
 // Interactive multiselect; without a terminal there's no way to ask.
@@ -106,7 +118,7 @@ const clackChooser: Chooser = async (message, options) => {
 }
 
 // No values unless `--verbose` (and masked even then): just the path and projects.
-function shareOption(candidate: ShareCandidate, verbose: boolean): ShareOption {
+function shareOption(config: Config, candidate: ShareCandidate, verbose: boolean): ShareOption {
 	const where = `${candidate.env} · ${candidate.field}`
 	const notes = candidate.redundant
 		? [`already the same in shared: removed from ${candidate.projects.join(", ")}`]
@@ -115,7 +127,7 @@ function shareOption(candidate: ShareCandidate, verbose: boolean): ShareOption {
 				...(candidate.receivers.length > 0 ? [`would also receive it: ${candidate.receivers.join(", ")}`] : []),
 				...(candidate.overrides.length > 0 ? [`keeps its own: ${candidate.overrides.join(", ")}`] : [])
 			]
-	const label = verbose ? `${where} = ${display(candidate.name, candidate.value)}` : where
+	const label = verbose ? `${where} = ${mask(config, candidate.field, candidate.name, candidate.value)}` : where
 	return { value: candidate.id, label, hint: notes.join(" · ") }
 }
 
@@ -164,11 +176,6 @@ async function setPorts(config: Config, args: string[], dryRun: boolean): Promis
 	return 0
 }
 
-// `backend.cookie` matches `backend.cookie` and all of `backend.cookie.*`.
-function matchesField(field: string, patterns: string[]): boolean {
-	return patterns.some((pattern) => field === pattern || field.startsWith(`${pattern}.`))
-}
-
 function list(value: string | undefined): string[] {
 	return (value ?? "")
 		.split(",")
@@ -186,7 +193,7 @@ async function share(
 		console.log("No values are repeated across projects.")
 		return 0
 	}
-	const options = candidates.map((candidate) => shareOption(candidate, flags.verbose))
+	const options = candidates.map((candidate) => shareOption(config, candidate, flags.verbose))
 	const bySelection = flags.yes || flags.only.length > 0 || flags.local.length > 0
 	if (flags.dryRun && !bySelection) {
 		for (const option of options) console.log(`  ${option.label}\n    ${option.hint}`)
@@ -254,11 +261,17 @@ async function share(
 	return 0
 }
 
-export async function main(argv: string[], io: { choose?: Chooser } = {}): Promise<number> {
-	const { values, positionals } = parseArgs({
+function parse(argv: string[]) {
+	return parseArgs({
 		args: argv,
 		allowPositionals: true,
 		options: {
+			json: { type: "boolean", default: false },
+			reveal: { type: "boolean", default: false },
+			secret: { type: "boolean", default: false },
+			print: { type: "boolean", default: false },
+			env: { type: "string", default: "development" },
+			to: { type: "string" },
 			force: { type: "boolean", default: false },
 			"dry-run": { type: "boolean", default: false },
 			target: { type: "string" },
@@ -271,6 +284,19 @@ export async function main(argv: string[], io: { choose?: Chooser } = {}): Promi
 			help: { type: "boolean", short: "h", default: false }
 		}
 	})
+}
+
+export async function main(argv: string[], io: { choose?: Chooser; askSecret?: SecretPrompt } = {}): Promise<number> {
+	let parsed: ReturnType<typeof parse>
+	try {
+		parsed = parse(argv)
+	} catch (error) {
+		if (!argv.includes("--json")) throw error
+		const message = error instanceof Error ? error.message : "Invalid arguments."
+		console.log(JSON.stringify({ error: { code: "usage", message } }, null, 2))
+		return 1
+	}
+	const { values, positionals } = parsed
 	const flags = { force: values.force, dryRun: values["dry-run"], verbose: values.verbose }
 	const [command, ...rest] = positionals
 
@@ -293,16 +319,21 @@ export async function main(argv: string[], io: { choose?: Chooser } = {}): Promi
 		return result.status ?? 1
 	}
 
-	const config = await load()
-
-	if (command === "check") {
-		const problems = checkConfig(config)
-		for (const problem of problems) console.error(`✗ ${problem}`)
-		if (problems.length === 0) console.log("Config is valid.")
-		const repeated = findShareCandidates(config).length
-		if (repeated > 0) warn(`${repeated} value(s) repeated across projects or equal to shared: review them with \`dotgen share\`.`)
-		return problems.length === 0 ? 0 : 1
+	if (agentCommands.includes(command)) {
+		const agentFlags = {
+			json: values.json,
+			reveal: values.reveal,
+			secret: values.secret,
+			dryRun: values["dry-run"],
+			print: values.print,
+			env: values.env,
+			to: values.to,
+			askSecret: io.askSecret
+		}
+		return runAgentCommand(command, rest, agentFlags)
 	}
+
+	const config = await load()
 
 	if (command === "share") {
 		if (rest.length > 0) throw new DotgenError("Usage: dotgen share [--dry-run] [--yes]")
@@ -342,7 +373,7 @@ export async function main(argv: string[], io: { choose?: Chooser } = {}): Promi
 		const source = configPath()
 		const current = readFileSync(source, "utf8")
 		const plans = await planImports(config, current, source, items)
-		for (const plan of plans) printImport(plan, flags.dryRun, values.verbose)
+		for (const plan of plans) printImport(config, plan, flags.dryRun, values.verbose)
 		if (flags.dryRun || plans.at(-1)!.source === current) return 0
 		const warnings = await applyImport(plans, source)
 		console.log(`\nSaved to ${tildePath(source)} (backup at ${tildePath(source)}.bak).`)

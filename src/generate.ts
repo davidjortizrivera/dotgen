@@ -1,14 +1,14 @@
 import { existsSync, readFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { renderAccessor } from "./accessor.ts"
-import { assertPaths, getProject } from "./config.ts"
-import { allConflicts, assertNoConflicts } from "./conflicts.ts"
+import { assertPaths, configPath, getProject } from "./config.ts"
+import { assertNoConflicts, portConflicts, uniqueConflicts } from "./conflicts.ts"
 import { collectVars, declarationsPath, projectRoot, renderDeclarations, tsconfigWarning, tsHeader } from "./declarations.ts"
 import { DotgenError } from "./errors.ts"
 import { flatten } from "./names.ts"
 import { availableEnvs, resolveProject } from "./resolve.ts"
 import type { Config, Target } from "./schema.ts"
-import type { Entry, FileKind, GenerateOptions, GenerateReport } from "./types.ts"
+import type { CheckIssue, Entry, FileKind, GenerateOptions, GenerateReport } from "./types.ts"
 import { envHeader, gitignoreWarning, renderEnvFile, writeGenerated } from "./write.ts"
 
 export function envFilePath(root: string, target: Target, env: string): string {
@@ -75,38 +75,89 @@ export function generateProject(config: Config, name: string, env: string, optio
 	return report
 }
 
-function attempt(problems: string[], label: string, action: () => void) {
+function attempt(issues: CheckIssue[], context: CheckIssue, label: string, action: () => void) {
 	try {
 		action()
 	} catch (error) {
 		if (!(error instanceof DotgenError)) throw error
-		problems.push(`${label}: ${error.message}`)
+		issues.push({ ...context, message: `${label}: ${error.message}` })
 	}
 }
 
-// Validates everything without writing: names, values, conflicts, paths, and stale typed files.
-export function checkConfig(config: Config): string[] {
-	const problems = [...allConflicts(config)]
+function error(code: string, message: string, rest: Partial<CheckIssue> = {}): CheckIssue {
+	return { code, severity: "error", message, ...rest }
+}
+
+function warning(code: string, message: string, rest: Partial<CheckIssue> = {}): CheckIssue {
+	return { code, severity: "warning", message, ...rest }
+}
+
+function sorted(items: string[]): string[] {
+	return [...items].sort()
+}
+
+// What a target's variables are missing across environments, or typed differently in.
+function variableIssues(config: Config, name: string, targetName: string): CheckIssue[] {
+	const project = getProject(config, name)
+	const envs = availableEnvs(config, project)
+	if (envs.length < 2) return []
+	const issues: CheckIssue[] = []
+	for (const item of collectVars(config, name, targetName)) {
+		const present = Object.keys(item.types)
+		const missing = sorted(envs.filter((env) => !present.includes(env)))
+		const context = { project: name, target: targetName, variable: item.name }
+		if (missing.length > 0) {
+			issues.push(warning("missing_variable", `${name} / ${targetName} / ${item.name}: has a value in ${sorted(present).join(", ")} but not in ${missing.join(", ")}.`, context))
+		}
+		if (new Set(Object.values(item.types)).size > 1) {
+			const detail = sorted(present).map((env) => `${env}: ${item.types[env]}`).join(", ")
+			issues.push(warning("type_mismatch", `${name} / ${targetName} / ${item.name}: has different types across environments (${detail}).`, context))
+		}
+	}
+	return issues
+}
+
+// Validates everything without writing: names, values, conflicts, paths, stale generated files and missing variables.
+// With `only`, just that project (conflicts across projects are still reported).
+export function checkIssues(config: Config, options: { only?: string; source?: string } = {}): CheckIssue[] {
+	const { only, source = configPath() } = options
+	const issues: CheckIssue[] = []
+	if (only) getProject(config, only)
+	for (const message of portConflicts(config)) issues.push(error("port_conflict", message))
+	for (const message of uniqueConflicts(config)) issues.push(error("unique_conflict", message))
 	for (const [name, project] of Object.entries(config.projects)) {
-		attempt(problems, name, () => assertPaths(name, project))
+		if (only && name !== only) continue
+		attempt(issues, error("path_missing", "", { project: name }), name, () => assertPaths(name, project))
 		const root = projectRoot(project.path)
 		for (const env of availableEnvs(config, project)) {
-			attempt(problems, `${name} / ${env}`, () => {
+			const context = error("unsafe_value", "", { project: name, env })
+			attempt(issues, context, `${name} / ${env}`, () => {
 				const values = resolveProject(config, name, env)
 				for (const [targetName, target] of Object.entries(project.targets)) {
 					const entries = flatten(values[targetName] ?? {}, [targetName])
-					renderEnvFile({ entries, loader: target.loader, project: name, env, source: "" })
+					const content = renderEnvFile({ entries, loader: target.loader, project: name, env, source })
+					const file = envFilePath(root, target, env)
+					if (existsSync(file) && readFileSync(file, "utf8").startsWith(envHeader) && readFileSync(file, "utf8") !== content) {
+						issues.push(error("stale_env", `${file} is out of date: run \`dotgen ${name} ${env}\`.`, { project: name, env, target: targetName }))
+					}
 				}
 			})
 		}
 		for (const [targetName, target] of Object.entries(project.targets)) {
-			attempt(problems, `${name} / ${targetName}`, () => {
+			attempt(issues, error("config_invalid", "", { project: name, target: targetName }), `${name} / ${targetName}`, () => {
 				for (const typed of typedFiles(config, name, targetName, target, root)) {
-					if (!existsSync(typed.file)) problems.push(`${typed.file} doesn't exist: run \`dotgen ${name} <env>\`.`)
-					else if (readFileSync(typed.file, "utf8") !== typed.content) problems.push(`${typed.file} is out of date.`)
+					if (!existsSync(typed.file)) issues.push(error("stale_types", `${typed.file} doesn't exist: run \`dotgen ${name} <env>\`.`, { project: name, target: targetName }))
+					else if (readFileSync(typed.file, "utf8") !== typed.content) issues.push(error("stale_types", `${typed.file} is out of date.`, { project: name, target: targetName }))
 				}
+				issues.push(...variableIssues(config, name, targetName))
 			})
 		}
 	}
-	return problems
+	return issues
+}
+
+export function checkConfig(config: Config): string[] {
+	return checkIssues(config)
+		.filter((issue) => issue.severity === "error")
+		.map((issue) => issue.message)
 }

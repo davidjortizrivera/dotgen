@@ -22,6 +22,10 @@ export default defineConfig({
 	// e.g. "backend.database.name". Ports are always checked.
 	unique: [],
 
+	// Fields that are secret even when their name doesn't say so (names with PASSWORD, SECRET,
+	// TOKEN, KEY… and URLs with credentials already are), e.g. "backend.database.user".
+	secret: [],
+
 	// Each target's port over the project's \`seed\`: seed + offset.
 	portOffsets: { backend: 1, frontend: 2 },
 

@@ -1,6 +1,7 @@
 import type { Node, ObjectExpression, ObjectProperty, Program } from "@oxc-project/types"
 import { parseSync } from "oxc-parser"
 import { DotgenError } from "./errors.ts"
+import { redactQuoted } from "./redact.ts"
 import type { RemovalTree, Scalar, TextEdit, Tree } from "./types.ts"
 
 // What the editor can write: config values and string lists (`unique`, `local`).
@@ -36,7 +37,7 @@ export function findProperty(object: ObjectExpression, key: string): ObjectPrope
 export function parseSource(source: string): Program {
 	const result = parseSync("config.ts", source, { lang: "ts", sourceType: "module" })
 	const error = result.errors[0]
-	if (error) throw new DotgenError(`Couldn't parse the config: ${error.message}`)
+	if (error) throw new DotgenError(`Couldn't parse the config: ${redactQuoted(error.message)}`, "config_load")
 	return result.program
 }
 
