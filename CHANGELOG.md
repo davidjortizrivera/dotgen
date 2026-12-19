@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- AI-agent commands, so agents never touch `.env` files: `dotgen list`, `dotgen get` (metadata and a short hash; `--reveal` for non-secrets), `dotgen set` (non-secrets), and `dotgen set --secret` (typed hidden at the terminal, never an argument or a pipe). All have `--json` output with stable shapes and JSON errors.
+- AI-agent commands, so agents never touch `.env` files: `dotgen list`, `dotgen get` (metadata, plus a short hash for non-secrets only; `--reveal` for non-secrets), `dotgen set` (non-secrets), and `dotgen set --secret` (typed hidden at the terminal, never an argument or a pipe). All have `--json` output with stable shapes and JSON errors.
 - `dotgen check [project] [--json]` now also reports generated `.env` files that are out of date and variables missing in some environments, with codes and severities; it still exits non-zero only on errors.
 - New `secret` list in the config for fields that are secret even when their name doesn't say so. Secrets are masked in every command's output, including `-v`, error messages, and the `unique` conflict message.
 - `skills/dotgen/SKILL.md` ships in the package; `dotgen skill install [--print]` copies it to `~/.claude/skills/dotgen`.

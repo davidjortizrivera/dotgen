@@ -26,7 +26,7 @@ Add `--json` to any of these for a stable machine-readable shape (errors are `{"
 | Change a non-secret value | `dotgen set <project> <target> <NAME> <value> [--env development]` |
 | Regenerate the files after a change | `dotgen <project> <env>` |
 
-Compare two values without seeing them: the same `hash` means the same value.
+Non-secret values can be compared without seeing them: the same `hash` means the same value. Secrets have no hash; `check` flags repeated values.
 
 ## Secrets
 

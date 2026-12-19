@@ -53,8 +53,8 @@ export function renderGet(result: GetResult): string {
 		`  secret  ${result.secret ? "yes" : "no"}`,
 		`  source  ${result.source}`,
 		`  length  ${result.length}`,
-		`  sha256  ${result.hash} (first 12 hex)`
 	]
+	if (result.hash) lines.push(`  sha256  ${result.hash} (first 12 hex)`)
 	if (result.value !== undefined) lines.push(`  value   ${JSON.stringify(result.value)}`)
 	return lines.join("\n")
 }

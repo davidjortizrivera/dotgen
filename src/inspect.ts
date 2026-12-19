@@ -100,7 +100,8 @@ export function getVariable(config: Config, lookup: Lookup, reveal: boolean): Ge
 	}
 	const { entry, source, secret } = found
 	const text = String(entry.value)
-	const result: GetResult = { ...base, present: true, secret, type: typeOf(entry.value), length: text.length, hash: hashOf(text), source }
+	const result: GetResult = { ...base, present: true, secret, type: typeOf(entry.value), length: text.length, source }
+	if (!secret) result.hash = hashOf(text)
 	if (reveal) result.value = entry.value
 	return result
 }

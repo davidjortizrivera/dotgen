@@ -144,6 +144,10 @@ describe("dotgen get", () => {
 		const result = json()
 		expect(result).toMatchObject({ present: true, secret: true, length: 14 })
 		expect(result.value).toBeUndefined()
+		expect(Object.keys(result)).not.toContain("hash")
+		output = []
+		await main(["get", "myapp", "backend", "DATABASE_PASSWORD"])
+		expect(output.join("\n")).not.toContain("sha256")
 	})
 
 	it("reports a missing variable and bad targets or environments", async () => {

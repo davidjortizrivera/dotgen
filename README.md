@@ -69,7 +69,7 @@ dotgen development                             # generate .env, env.d.ts, and en
 | `dotgen all <env>` | Generates that environment for every project. |
 | `dotgen check [project]` | Validates everything without writing: schema, names, conflicts, paths, stale generated files, and variables missing in some environments. Exits non-zero on errors. |
 | `dotgen list [project]` | Projects, targets, environments, variables (never values), and ports. |
-| `dotgen get <project> <target> <NAME>` | One variable's metadata: type, length, short hash, source. `--reveal` prints non-secret values. |
+| `dotgen get <project> <target> <NAME>` | One variable's metadata: type, length, source, and a short hash for non-secrets. `--reveal` prints non-secret values. |
 | `dotgen set <project> <target> <NAME> <value>` | Sets a non-secret value in the config. `--secret` asks for the value at the terminal. |
 | `dotgen skill install` | Installs the AI-agent skill into `~/.claude/skills/dotgen`. |
 | `dotgen ports` | Shows the port table and flags collisions. |
@@ -106,7 +106,7 @@ dotgen set --secret myapp backend DATABASE_PASSWORD      # prompts, hidden: only
 | Command | Shape |
 |---|---|
 | `list` | `{"projects": [{"name", "path", "seed", "ports": {"backend": 5011}, "environments": ["development"], "targets": [{"name", "dir", "loader", "variables": [{"name", "path", "secret", "environments": {"development": {"hasValue", "type", "source"}}}]}]}]}`; `source` is `shared`, `project` or `derived`. |
-| `get` | `{"project", "target", "env", "name", "present", "secret", "type", "length", "hash", "source"}` plus `"value"` with `--reveal`; a variable that isn't set is `{"present": false}`. |
+| `get` | `{"project", "target", "env", "name", "present", "secret", "type", "length", "source"}` plus `"hash"` (12-hex sha256) for non-secrets only, and `"value"` with `--reveal`; a variable that isn't set is `{"present": false}`. |
 | `set` | `{"project", "target", "env", "name", "secret", "type", "length", "changed", "created", "dryRun", "next"}` plus `"value"` for non-secrets; `next` is the command that regenerates the files. |
 | `check` | `{"ok", "errors", "warnings", "issues": [{"code", "severity", "message", "project?", "env?", "target?", "variable?"}]}`; codes: `port_conflict`, `unique_conflict`, `path_missing`, `unsafe_value`, `stale_env`, `stale_types`, `missing_variable` (warning), `type_mismatch` (warning), `repeated_value` (warning). |
 
