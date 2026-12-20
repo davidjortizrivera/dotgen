@@ -1,5 +1,6 @@
 import { z } from "zod"
 import type { Scalar, Tree } from "./types.ts"
+import { durationPattern } from "./vault/duration.ts"
 
 const scalar: z.ZodType<Scalar> = z.union([z.string(), z.number(), z.boolean()])
 
@@ -49,6 +50,10 @@ export const config = z.strictObject({
 	// Fields (`backend.database.user`; a prefix covers everything below it) that are secret
 	// even when their name doesn't say so.
 	secret: z.array(z.string().min(1)).optional(),
+	// Ask for Touch ID (or the Mac password) before any secret is read from the vault.
+	touchId: z.boolean().optional(),
+	// How long one Touch ID stays valid in the same terminal, e.g. "10m".
+	touchIdCache: z.string().regex(durationPattern, "use a number and s, m, h or d, e.g. 10m").optional(),
 	// Per-project fields that `dotgen share` won't offer to move into `shared`.
 	local: z.array(z.string().min(1)).optional(),
 	// Each target's offset over `seed`; defaults to `{ backend: 1, frontend: 2 }`.

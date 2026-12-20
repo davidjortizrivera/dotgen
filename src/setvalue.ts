@@ -8,6 +8,7 @@ import { flatten, toEnvName } from "./names.ts"
 import { availableEnvs, resolveProject } from "./resolve.ts"
 import { isSecret, matchesField } from "./secrets.ts"
 import type { Config } from "./schema.ts"
+import { maskRefs, refKeys, secretRef } from "./vault/ref.ts"
 import type { Lookup, Scalar, ScalarType, SetOptions, SetPlan, SetResult, Tree } from "./types.ts"
 import { isSensitive, renderEnvFile } from "./write.ts"
 
@@ -67,7 +68,7 @@ export async function planSet(config: Config, source: string, options: SetOption
 	const name = found ? found.entry.name : toEnvName(path)
 	const field = `${target}.${path.join(".")}`
 
-	const secretVariable = isSecret(config, field, name)
+	const secretVariable = isSecret(config, field, name, found?.entry.value)
 	const retry = `dotgen set --secret ${projectName} ${target} ${name}${env === "development" ? "" : ` --env ${env}`}`
 	if (!secret && secretVariable) {
 		throw new DotgenError(`${name} is a secret, so dotgen won't take its value as an argument. Ask the user to run \`${retry}\` in their terminal.`, "secret_variable")
@@ -80,12 +81,22 @@ export async function planSet(config: Config, source: string, options: SetOption
 	}
 	if (raw === undefined) throw new DotgenError("Missing value.", "usage")
 
-	const value = parseValue(raw, name, found ? typeOf(found.entry.value) : undefined)
+	const useVault = secret && options.backend !== undefined && options.backend !== "file"
+	let storeWrite: SetPlan["storeWrite"]
+	let value: Scalar
+	if (useVault) {
+		const [current] = found?.source === "project" ? refKeys(found.entry.value) : []
+		const key = current ?? `${projectName}/${env}/${target}/${name}`
+		storeWrite = { key, value: raw }
+		value = secretRef(key)
+	} else {
+		value = parseValue(raw, name, found ? typeOf(found.entry.value) : undefined)
+	}
 	if (!secret && isSensitive(name, value)) {
 		throw new DotgenError(`The value looks like a credential, so it can't be passed as an argument. Ask the user to run \`${retry}\` in their terminal.`, "secret_variable")
 	}
 
-	const text = String(value)
+	const text = storeWrite ? raw : String(value)
 	const result: SetResult = {
 		project: projectName,
 		target,
@@ -99,14 +110,19 @@ export async function planSet(config: Config, source: string, options: SetOption
 		dryRun: options.dryRun,
 		next: `dotgen ${projectName} ${env}`
 	}
+	if (storeWrite) {
+		result.vault = options.backend
+		result.key = storeWrite.key
+		result.type = "string"
+	}
 	if (!secret) result.value = value
-	if (found && found.entry.value === value) return { source, result: { ...result, changed: false } }
+	if (!storeWrite && found && found.entry.value === value) return { source, result: { ...result, changed: false } }
 
 	const editor = new SourceEditor(source)
 	const root = configObject(parseSource(source))
 	editor.merge(root, { projects: { [projectName]: { [env]: { [target]: nest(path, value) } } } }, [])
 	if (secret && !secretVariable && !matchesField(field, config.secret ?? [])) editor.appendStrings(root, "secret", [field])
-	return { source: editor.apply(), result }
+	return { source: editor.apply(), result, storeWrite }
 }
 
 // What the saved config must satisfy: no conflicts, and the written value is safe for the target's loader.
@@ -116,7 +132,7 @@ export function validateSet(options: Lookup) {
 		if (problems.length > 0) throw new DotgenError(problems.join("\n"), "conflict")
 		const { project: name, target, env } = options
 		const loader = getProject(config, name).targets[target]!.loader
-		const entries = flatten(resolveProject(config, name, env)[target] ?? {}, [target])
+		const { entries } = maskRefs(flatten(resolveProject(config, name, env)[target] ?? {}, [target]))
 		renderEnvFile({ entries, loader, project: name, env, source: "" })
 	}
 }

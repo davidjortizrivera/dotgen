@@ -1,8 +1,10 @@
 import type { Node, ObjectExpression, ObjectProperty, Program } from "@oxc-project/types"
 import { parseSync } from "oxc-parser"
 import { DotgenError } from "./errors.ts"
+import { packageName } from "./init.ts"
 import { redactQuoted } from "./redact.ts"
 import type { RemovalTree, Scalar, TextEdit, Tree } from "./types.ts"
+import { refKeys, secretRef } from "./vault/ref.ts"
 
 // What the editor can write: config values and string lists (`unique`, `local`).
 type Value = Scalar | Tree | string[]
@@ -68,6 +70,13 @@ export function renderScalar(value: Scalar): string {
 	return typeof value === "string" ? JSON.stringify(value) : String(value)
 }
 
+// A value that is exactly one vault reference is written as `secret("key")`.
+function renderValue(value: Scalar): { text: string; secret: boolean } {
+	const [key] = refKeys(value)
+	if (key !== undefined && value === secretRef(key)) return { text: `secret(${JSON.stringify(key)})`, secret: true }
+	return { text: renderScalar(value), secret: false }
+}
+
 function renderArray(values: string[]): string {
 	return `[${values.map((value) => JSON.stringify(value)).join(", ")}]`
 }
@@ -75,6 +84,7 @@ function renderArray(values: string[]): string {
 export class SourceEditor {
 	readonly edits: TextEdit[] = []
 	readonly unit: string
+	private usesSecret = false
 
 	constructor(readonly source: string) {
 		const match = /\n([ \t]+)\S/.exec(source)
@@ -93,9 +103,15 @@ export class SourceEditor {
 		return !this.source.slice(Math.min(a, b), Math.max(a, b)).includes("\n")
 	}
 
+	private scalar(value: Scalar): string {
+		const rendered = renderValue(value)
+		if (rendered.secret) this.usesSecret = true
+		return rendered.text
+	}
+
 	renderBlock(value: Value, indent: string): string {
 		if (Array.isArray(value)) return renderArray(value)
-		if (typeof value !== "object") return renderScalar(value)
+		if (typeof value !== "object") return this.scalar(value)
 		const keys = Object.keys(value)
 		if (keys.length === 0) return "{}"
 		const inner = indent + this.unit
@@ -105,7 +121,7 @@ export class SourceEditor {
 
 	renderInline(value: Value): string {
 		if (Array.isArray(value)) return renderArray(value)
-		if (typeof value !== "object") return renderScalar(value)
+		if (typeof value !== "object") return this.scalar(value)
 		const keys = Object.keys(value)
 		if (keys.length === 0) return "{}"
 		return `{ ${keys.map((key) => `${renderKey(key)}: ${this.renderInline(value[key]!)}`).join(", ")} }`
@@ -158,7 +174,7 @@ export class SourceEditor {
 				if (current.type === "ObjectExpression") {
 					throw new DotgenError(`${here.join(".")}: is an object in the config, but the imported value is a plain value.`)
 				}
-				this.replace(property.value, renderScalar(value))
+				this.replace(property.value, this.scalar(value))
 			}
 		}
 		this.insert(object, missing)
@@ -255,9 +271,21 @@ export class SourceEditor {
 		return edits
 	}
 
+	// The `import { secret }` the new references need, unless the config already has it.
+	private importEdit(): TextEdit | undefined {
+		const program = parseSource(this.source)
+		const imports = program.body.filter((statement) => statement.type === "ImportDeclaration")
+		const named = imports.flatMap((statement) => statement.specifiers.map((specifier) => ({ statement, specifier })))
+		if (named.some((item) => item.specifier.type === "ImportSpecifier" && item.specifier.local.name === "secret")) return undefined
+		const anchor = named.findLast((item) => item.specifier.type === "ImportSpecifier" && item.specifier.imported.type === "Identifier" && item.specifier.imported.name === "defineConfig")
+		if (anchor) return { start: anchor.specifier.end, end: anchor.specifier.end, text: ", secret" }
+		return { start: 0, end: 0, text: `import { secret } from ${JSON.stringify(packageName())}\n` }
+	}
+
 	// Applies edits back to front so pending positions don't shift.
 	apply(): string {
-		const edits = [...this.edits].sort((a, b) => b.start - a.start || b.end - a.end)
+		const extra = this.usesSecret ? this.importEdit() : undefined
+		const edits = [...this.edits, ...(extra ? [extra] : [])].sort((a, b) => b.start - a.start || b.end - a.end)
 		let result = this.source
 		let limit = Number.POSITIVE_INFINITY
 		for (const edit of edits) {

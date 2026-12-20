@@ -4,6 +4,7 @@ import { flatten } from "./names.ts"
 import { availableEnvs, resolveProject } from "./resolve.ts"
 import type { Config } from "./schema.ts"
 import type { Scalar } from "./types.ts"
+import { hasRef } from "./vault/ref.ts"
 import { isSensitive } from "./write.ts"
 
 // `backend.cookie` matches `backend.cookie` and all of `backend.cookie.*`.
@@ -18,6 +19,7 @@ export function isSecret(config: Config, field: string, name: string, value?: Sc
 
 export function mask(config: Config, field: string, name: string, value: Scalar): string {
 	const text = String(value)
+	if (hasRef(value)) return "set (in vault)"
 	return isSecret(config, field, name, value) ? `set (${text.length} chars)` : JSON.stringify(text)
 }
 
@@ -30,7 +32,7 @@ export function secretValues(config: Config): string[] {
 				const resolved = resolveProject(config, name, env)
 				for (const [target, tree] of Object.entries(resolved)) {
 					for (const entry of flatten(tree, [target])) {
-						if (isSecret(config, `${target}.${entry.path.join(".")}`, entry.name, entry.value)) values.add(String(entry.value))
+						if (!hasRef(entry.value) && isSecret(config, `${target}.${entry.path.join(".")}`, entry.name, entry.value)) values.add(String(entry.value))
 					}
 				}
 			} catch (error) {

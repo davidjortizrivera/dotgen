@@ -17,6 +17,9 @@ import { mask, matchesField } from "./secrets.ts"
 import { saveConfig } from "./save.ts"
 import { assertSameValues, findShareCandidates, planShare } from "./share.ts"
 import type { Chooser, GenerateReport, ImportOptions, ImportPlan, SecretPrompt, ShareCandidate, ShareOption, Tree, WriteStatus } from "./types.ts"
+import { runWithSecrets } from "./run.ts"
+import type { VaultFactory } from "./vault/types.ts"
+import { defaultVault, type Vault } from "./vault/vault.ts"
 import { display, tildePath } from "./write.ts"
 
 const usage = `Usage:
@@ -33,6 +36,13 @@ const usage = `Usage:
                                   Set a non-secret value in the config
   dotgen set --secret <project> <target> <NAME> [--env <env>]
                                   Same for a secret: typed hidden at the terminal, never an argument
+  dotgen run [--env <env>] [--project <name>] [--target <name>] -- <command…>
+                                  Run a command with the target's variables (secrets included) in its environment; writes no file
+  dotgen vault status [--json]    Which store holds the secrets, how many, and which references are missing
+  dotgen vault migrate [--dry-run] [--json]
+                                  Move the plain-text secrets from the config into the vault
+  dotgen vault log [--since 1d] [--json]
+                                  Every secret read (time, key, command, folder, parent process, Touch ID); never values
   dotgen skill install [--print]  Install the AI-agent skill into ~/.claude/skills/dotgen
   dotgen ports                    Show the port table per project
   dotgen ports <project> <seed> [<target>=<port> ...]
@@ -50,7 +60,7 @@ Options:
   --force     Allow overwriting files dotgen didn't generate
   -v, --verbose
               Show values (secrets only by length) in import, share, and --dry-run
-  --json      Machine-readable output for check, list, get, and set (errors too: {"error": {"code", "message"}})`
+  --json      Machine-readable output for check, list, get, set and vault (errors too: {"error": {"code", "message"}})`
 
 const statusLabel: Record<WriteStatus, string> = {
 	created: "created",
@@ -104,8 +114,8 @@ function printImport(config: Config, plan: ImportPlan, dryRun: boolean, verbose:
 	}
 }
 
-function generate(config: Config, name: string, env: string, flags: { force: boolean; dryRun: boolean; verbose: boolean }) {
-	const report = generateProject(config, name, env, { force: flags.force, dryRun: flags.dryRun, source: configPath() })
+function generate(config: Config, name: string, env: string, flags: { force: boolean; dryRun: boolean; verbose: boolean }, vault: Vault) {
+	const report = generateProject(config, name, env, { force: flags.force, dryRun: flags.dryRun, source: configPath(), vault })
 	printReport(config, report, resolve(expandHome(config.projects[name]!.path)), flags.dryRun, flags.verbose)
 }
 
@@ -272,6 +282,7 @@ function parse(argv: string[]) {
 			print: { type: "boolean", default: false },
 			env: { type: "string", default: "development" },
 			to: { type: "string" },
+			since: { type: "string" },
 			force: { type: "boolean", default: false },
 			"dry-run": { type: "boolean", default: false },
 			target: { type: "string" },
@@ -286,10 +297,13 @@ function parse(argv: string[]) {
 	})
 }
 
-export async function main(argv: string[], io: { choose?: Chooser; askSecret?: SecretPrompt } = {}): Promise<number> {
+export async function main(argv: string[], io: { choose?: Chooser; askSecret?: SecretPrompt; vault?: VaultFactory } = {}): Promise<number> {
 	let parsed: ReturnType<typeof parse>
+	const separator = argv.indexOf("--")
+	const tail = separator === -1 ? [] : argv.slice(separator + 1)
 	try {
-		parsed = parse(argv)
+		parsed = parse(separator === -1 ? argv : argv.slice(0, separator))
+		if (separator !== -1 && parsed.positionals[0] !== "run") parsed = parse(argv)
 	} catch (error) {
 		if (!argv.includes("--json")) throw error
 		const message = error instanceof Error ? error.message : "Invalid arguments."
@@ -328,12 +342,20 @@ export async function main(argv: string[], io: { choose?: Chooser; askSecret?: S
 			print: values.print,
 			env: values.env,
 			to: values.to,
-			askSecret: io.askSecret
+			since: values.since,
+			askSecret: io.askSecret,
+			vault: io.vault
 		}
 		return runAgentCommand(command, rest, agentFlags)
 	}
 
 	const config = await load()
+	const openVault = io.vault ?? defaultVault
+
+	if (command === "run") {
+		if (rest.length > 0 || tail.length === 0) throw new DotgenError("Usage: dotgen run [--env <env>] [--project <name>] [--target <name>] -- <command> [args…]", "usage")
+		return runWithSecrets(config, { project: values.project, target: values.target, env: values.env, command: tail, cwd: process.cwd(), vault: openVault(config, "run") })
+	}
 
 	if (command === "share") {
 		if (rest.length > 0) throw new DotgenError("Usage: dotgen share [--dry-run] [--yes]")
@@ -391,12 +413,13 @@ export async function main(argv: string[], io: { choose?: Chooser; askSecret?: S
 			.filter(([, project]) => availableEnvs(config, project).includes(env))
 			.map(([name]) => name)
 		if (names.length === 0) throw new DotgenError(`No project has the "${env}" environment.`)
-		for (const name of names) generate(config, name, env, flags)
+		const vault = openVault(config, "generate")
+		for (const name of names) generate(config, name, env, flags, vault)
 		return 0
 	}
 
 	if (rest.length > 1) throw new DotgenError(`Demasiados argumentos.\n\n${usage}`)
 	const [name, env] = rest.length === 1 ? [command, rest[0]!] : [detectProject(config, process.cwd()), command]
-	generate(config, name, env, flags)
+	generate(config, name, env, flags, openVault(config, "generate"))
 	return 0
 }

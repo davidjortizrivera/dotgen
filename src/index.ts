@@ -3,6 +3,7 @@ import type { Tree } from "./types.ts"
 
 export type { Config, Derive, DeriveContext, Loader, Project, Target } from "./schema.ts"
 export type { Scalar, Tree } from "./types.ts"
+export { secretRef as secret } from "./vault/ref.ts"
 
 // Values per target: `{ backend: { database: { … } } }`.
 export type TargetValues = Record<string, Tree>
@@ -24,6 +25,8 @@ export interface ConfigInput<P> {
 	unique?: string[]
 	local?: string[]
 	secret?: string[]
+	touchId?: boolean
+	touchIdCache?: string
 	portOffsets?: Record<string, number>
 	shared?: Record<string, TargetValues>
 	projects: { [N in keyof P]: ProjectInput<P[N]> }

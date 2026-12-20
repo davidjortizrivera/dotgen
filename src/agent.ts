@@ -11,10 +11,12 @@ import { saveConfig } from "./save.ts"
 import { planSet, validateSet } from "./setvalue.ts"
 import { findShareCandidates } from "./share.ts"
 import { defaultSkillDir, installSkill, skillText } from "./skill.ts"
+import { renderLog, renderMigration, renderStatus, vaultLog, vaultMigrate, vaultStatus } from "./vault/commands.ts"
+import { defaultVault } from "./vault/vault.ts"
 import type { AgentFlags, CheckIssue, CheckResult, GetResult, ListResult, ProjectInfo, SetResult } from "./types.ts"
 import { tildePath } from "./write.ts"
 
-export const agentCommands = ["list", "get", "set", "check", "skill"]
+export const agentCommands = ["list", "get", "set", "check", "skill", "vault"]
 
 function table(rows: string[][]): string[] {
 	const widths = rows[0]!.map((_, column) => Math.max(...rows.map((row) => row[column]!.length)))
@@ -32,7 +34,7 @@ function renderProject(project: ProjectInfo): string[] {
 			const types = [...new Set(withValue.map(([, info]) => info.type))].join("/")
 			const sources = [...new Set(withValue.map(([, info]) => info.source))].join("/")
 			const missing = envs.filter(([, info]) => !info.hasValue).map(([env]) => env)
-			return [item.name, types, item.secret ? "secret" : "", sources, withValue.map(([env]) => env).join(","), missing.length > 0 ? `missing: ${missing.join(",")}` : ""]
+			return [item.name, types, item.secret ? (item.stored === "vault" ? "secret (vault)" : "secret") : "", sources, withValue.map(([env]) => env).join(","), missing.length > 0 ? `missing: ${missing.join(",")}` : ""]
 		})
 		if (rows.length > 0) lines.push(...table(rows).map((line) => `    ${line}`))
 	}
@@ -52,8 +54,9 @@ export function renderGet(result: GetResult): string {
 		`  type    ${result.type}`,
 		`  secret  ${result.secret ? "yes" : "no"}`,
 		`  source  ${result.source}`,
-		`  length  ${result.length}`,
 	]
+	if (result.length !== undefined) lines.push(`  length  ${result.length}`)
+	if (result.stored) lines.push(`  stored  ${result.stored === "vault" ? "in the vault" : "as plain text in the config"}`)
 	if (result.hash) lines.push(`  sha256  ${result.hash} (first 12 hex)`)
 	if (result.value !== undefined) lines.push(`  value   ${JSON.stringify(result.value)}`)
 	return lines.join("\n")
@@ -64,6 +67,7 @@ export function renderSet(result: SetResult): string {
 	const what = result.secret ? `${result.length} chars` : JSON.stringify(result.value)
 	const verb = result.dryRun ? "would set" : result.changed ? (result.created ? "added" : "updated") : "unchanged:"
 	const lines = [`${verb} ${result.name} = ${what}  (${where})`]
+	if (result.vault && result.key) lines.push(`${result.dryRun ? "would store" : "stored"} in the ${result.vault} vault as ${result.key}`)
 	if (result.dryRun) lines.push("(dry-run: nothing was written)")
 	else if (result.changed) lines.push(`Run \`${result.next}\` to regenerate the files.`)
 	return lines.join("\n")
@@ -90,6 +94,8 @@ async function askSecret(message: string, command: string): Promise<string | und
 	return isCancel(value) ? undefined : value
 }
 
+let warnedFile = false
+
 export async function runAgentCommand(command: string, rest: string[], flags: AgentFlags): Promise<number> {
 	let secrets: string[] = []
 	const out = (text: string) => console.log(redactSecrets(text, secrets))
@@ -110,22 +116,31 @@ export async function runAgentCommand(command: string, rest: string[], flags: Ag
 			return 0
 		}
 
+		if (command === "vault" && rest[0] === "log") {
+			if (rest.length > 1) usageError("dotgen vault log [--json] [--since 1d]")
+			const entries = vaultLog(flags.since, Date.now())
+			print({ entries }, renderLog(entries))
+			return 0
+		}
+
 		const source = configPath()
 		const config = await loadConfig(source)
+		const openVault = flags.vault ?? defaultVault
 		secrets = secretValues(config)
 		const warning = flags.json ? undefined : permissionWarning(source)
 		if (warning) err(`⚠ ${warning}`)
 
 		if (command === "list") {
 			if (rest.length > 1) usageError("dotgen list [project] [--json]")
-			const result = listProjects(config, rest[0])
+			const result = listProjects(config, rest[0], openVault(config, "list").backend)
 			print(result, renderList(result))
 			return 0
 		}
 
 		if (command === "check") {
 			if (rest.length > 1) usageError("dotgen check [project] [--json]")
-			const issues = checkIssues(config, { only: rest[0], source })
+			const vault = openVault(config, "check")
+			const issues = checkIssues(config, { only: rest[0], source, has: (key) => vault.has(key) })
 			const repeated = rest[0] ? 0 : findShareCandidates(config).length
 			if (repeated > 0) {
 				issues.push({ code: "repeated_value", severity: "warning", message: `${repeated} value(s) repeated across projects or equal to shared: review them with \`dotgen share\`.` })
@@ -156,12 +171,34 @@ export async function runAgentCommand(command: string, rest: string[], flags: Ag
 			if (!flags.secret && value === undefined) usageError("dotgen set <project> <target> <NAME> <value>")
 			const retry = `dotgen set --secret ${project} ${target} ${name}${flags.env === "development" ? "" : ` --env ${flags.env}`}`
 			const ask = async () => (flags.askSecret ? flags.askSecret(`Value for ${name} (hidden)`) : askSecret(`Value for ${name} (hidden)`, retry))
-			const plan = await planSet(config, readFileSync(source, "utf8"), { project, target, name, env: flags.env, secret: flags.secret, dryRun: flags.dryRun, value, ask })
+			const vault = openVault(config, "set")
+			const plan = await planSet(config, readFileSync(source, "utf8"), { project, target, name, env: flags.env, secret: flags.secret, dryRun: flags.dryRun, backend: vault.backend, value, ask })
+			if (flags.secret && vault.backend === "file" && !flags.json && !warnedFile) {
+				warnedFile = true
+				err("⚠ No secure store on this machine (macOS Keychain or libsecret): the secret stays as plain text in the config.")
+			}
 			if (plan.result.changed && !flags.dryRun) {
+				if (plan.storeWrite) vault.write(plan.storeWrite.key, plan.storeWrite.value)
 				await saveConfig(source, plan.source, validateSet({ project, target, name, env: flags.env }))
 			}
 			print(plan.result, renderSet(plan.result))
 			return 0
+		}
+
+		if (command === "vault") {
+			const [action, ...extra] = rest
+			if (extra.length > 0) usageError("dotgen vault status|migrate|log")
+			if (action === "status") {
+				const status = vaultStatus(config, source, openVault(config, "vault"))
+				print(status, renderStatus(status))
+				return status.missing.length > 0 ? 1 : 0
+			}
+			if (action === "migrate") {
+				const result = await vaultMigrate(config, source, openVault(config, "migrate"), flags.dryRun)
+				print(result, renderMigration(result))
+				return 0
+			}
+			usageError("dotgen vault status|migrate|log")
 		}
 
 		throw new DotgenError(`Unknown command "${command}".`, "usage")

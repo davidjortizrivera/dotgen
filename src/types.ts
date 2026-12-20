@@ -1,3 +1,6 @@
+import type { VaultBackend, VaultFactory } from "./vault/types.ts"
+import type { Vault } from "./vault/vault.ts"
+
 export type Scalar = string | number | boolean
 
 // Nested object of values, as written in the config.
@@ -44,7 +47,15 @@ export interface FileReport extends WriteResult {
 	target: string
 }
 
+export interface CheckOptions {
+	only?: string
+	source?: string
+	// Whether a vault key exists; without it, references aren't looked up.
+	has?: (key: string) => boolean
+}
+
 export interface GenerateOptions {
+	vault?: Vault
 	force?: boolean
 	dryRun?: boolean
 	// Only used for the environment file's header.
@@ -177,6 +188,8 @@ export interface VariableInfo {
 	name: string
 	path: string[]
 	secret: boolean
+	// Where a secret's value lives: in the vault (`secret("key")`) or as plain text in the config.
+	stored?: "vault" | "config"
 	environments: Record<string, VariableEnvInfo>
 }
 
@@ -197,6 +210,7 @@ export interface ProjectInfo {
 }
 
 export interface ListResult {
+	vault: VaultBackend
 	projects: ProjectInfo[]
 }
 
@@ -211,6 +225,7 @@ export interface GetResult {
 	length?: number
 	hash?: string
 	source?: VariableSource
+	stored?: "vault" | "config"
 	value?: Scalar
 }
 
@@ -227,6 +242,8 @@ export interface SetResult {
 	dryRun: boolean
 	next: string
 	value?: Scalar
+	vault?: VaultBackend
+	key?: string
 }
 
 export type IssueSeverity = "error" | "warning"
@@ -267,11 +284,15 @@ export type SecretPrompt = (message: string) => Promise<string | undefined>
 export interface SetPlan {
 	source: string
 	result: SetResult
+	// A secret to put in the vault before the config that points at it is saved.
+	storeWrite?: { key: string; value: string }
 }
 
 export interface SetOptions extends Lookup {
 	secret: boolean
 	dryRun: boolean
+	// Where secrets go; `file` keeps them as plain text in the config.
+	backend?: VaultBackend
 	// Plain-text value for non-secrets; for secrets it comes from `ask`, never from an argument.
 	value?: string
 	ask?: () => Promise<string | undefined>
@@ -286,5 +307,16 @@ export interface AgentFlags {
 	print: boolean
 	env: string
 	to?: string
+	since?: string
 	askSecret?: SecretPrompt
+	vault?: VaultFactory
+}
+
+export interface RunOptions {
+	project?: string
+	target?: string
+	env: string
+	command: string[]
+	cwd: string
+	vault: Vault
 }

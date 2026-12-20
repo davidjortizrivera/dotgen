@@ -8,7 +8,10 @@ import { DotgenError } from "./errors.ts"
 import { flatten } from "./names.ts"
 import { availableEnvs, resolveProject } from "./resolve.ts"
 import type { Config, Target } from "./schema.ts"
-import type { CheckIssue, Entry, FileKind, GenerateOptions, GenerateReport } from "./types.ts"
+import type { CheckIssue, CheckOptions, Entry, FileKind, GenerateOptions, GenerateReport } from "./types.ts"
+import { maskRefs } from "./vault/ref.ts"
+import { collectRefs } from "./vault/refs.ts"
+import { resolveEntries } from "./vault/vault.ts"
 import { envHeader, gitignoreWarning, renderEnvFile, writeGenerated } from "./write.ts"
 
 export function envFilePath(root: string, target: Target, env: string): string {
@@ -34,7 +37,7 @@ function typedFiles(config: Config, name: string, targetName: string, target: Ta
 }
 
 export function generateProject(config: Config, name: string, env: string, options: GenerateOptions): GenerateReport {
-	const { force, dryRun, source } = options
+	const { force, dryRun, source, vault } = options
 	const project = getProject(config, name)
 	assertPaths(name, project)
 	assertNoConflicts(config)
@@ -49,7 +52,7 @@ export function generateProject(config: Config, name: string, env: string, optio
 		const entries: Entry[] = flatten(values[targetName] ?? {}, [targetName])
 		report.entries[targetName] = entries
 		const file = envFilePath(root, target, env)
-		pending.push({ kind: "env", target: targetName, file, content: renderEnvFile({ entries, loader: target.loader, project: name, env, source }) })
+		pending.push({ kind: "env", target: targetName, file, content: renderEnvFile({ entries: resolveEntries(entries, vault), loader: target.loader, project: name, env, source }) })
 		for (const typed of typedFiles(config, name, targetName, target, root)) pending.push({ ...typed, target: targetName })
 	}
 
@@ -119,8 +122,8 @@ function variableIssues(config: Config, name: string, targetName: string): Check
 
 // Validates everything without writing: names, values, conflicts, paths, stale generated files and missing variables.
 // With `only`, just that project (conflicts across projects are still reported).
-export function checkIssues(config: Config, options: { only?: string; source?: string } = {}): CheckIssue[] {
-	const { only, source = configPath() } = options
+export function checkIssues(config: Config, options: CheckOptions = {}): CheckIssue[] {
+	const { only, source = configPath(), has } = options
 	const issues: CheckIssue[] = []
 	if (only) getProject(config, only)
 	for (const message of portConflicts(config)) issues.push(error("port_conflict", message))
@@ -134,10 +137,10 @@ export function checkIssues(config: Config, options: { only?: string; source?: s
 			attempt(issues, context, `${name} / ${env}`, () => {
 				const values = resolveProject(config, name, env)
 				for (const [targetName, target] of Object.entries(project.targets)) {
-					const entries = flatten(values[targetName] ?? {}, [targetName])
+					const { entries, hadRefs } = maskRefs(flatten(values[targetName] ?? {}, [targetName]))
 					const content = renderEnvFile({ entries, loader: target.loader, project: name, env, source })
 					const file = envFilePath(root, target, env)
-					if (existsSync(file) && readFileSync(file, "utf8").startsWith(envHeader) && readFileSync(file, "utf8") !== content) {
+					if (!hadRefs && existsSync(file) && readFileSync(file, "utf8").startsWith(envHeader) && readFileSync(file, "utf8") !== content) {
 						issues.push(error("stale_env", `${file} is out of date: run \`dotgen ${name} ${env}\`.`, { project: name, env, target: targetName }))
 					}
 				}
@@ -151,6 +154,13 @@ export function checkIssues(config: Config, options: { only?: string; source?: s
 				}
 				issues.push(...variableIssues(config, name, targetName))
 			})
+		}
+	}
+	if (has) {
+		for (const use of collectRefs(config, only)) {
+			if (has(use.key)) continue
+			const retry = `dotgen set --secret ${use.project} ${use.target} ${use.variable}${use.env === "development" ? "" : ` --env ${use.env}`}`
+			issues.push(error("secret_missing", `${use.project} / ${use.target} / ${use.variable} (${use.env}): "${use.key}" isn't in the vault. Store it with \`${retry}\`.`, { project: use.project, env: use.env, target: use.target, variable: use.variable }))
 		}
 	}
 	return issues

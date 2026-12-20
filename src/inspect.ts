@@ -8,6 +8,8 @@ import { projectPorts } from "./ports.ts"
 import { availableEnvs, resolveLayers } from "./resolve.ts"
 import { isSecret } from "./secrets.ts"
 import type { Config, Project } from "./schema.ts"
+import { hasRef } from "./vault/ref.ts"
+import type { VaultBackend } from "./vault/types.ts"
 import type { Entry, FoundVariable, GetResult, ListResult, Lookup, ProjectInfo, ResolvedLayers, Scalar, ScalarType, TargetInfo, VariableInfo, VariableSource } from "./types.ts"
 
 export function typeOf(value: Scalar): ScalarType {
@@ -46,6 +48,7 @@ function targetInfo(config: Config, name: string, project: Project, targetName: 
 			const current = variables.get(entry.name) ?? { name: entry.name, path: entry.path, secret: false, environments: {} }
 			const secret = isSecret(config, `${targetName}.${entry.path.join(".")}`, entry.name, entry.value)
 			current.secret = current.secret || secret
+			if (secret) current.stored = hasRef(entry.value) && current.stored !== "config" ? "vault" : "config"
 			current.environments[env] = { hasValue: true, type: typeOf(entry.value), source: sourceOf(layers, targetName, entry) }
 			variables.set(entry.name, current)
 		}
@@ -69,10 +72,10 @@ function projectInfo(config: Config, name: string): ProjectInfo {
 	}
 }
 
-export function listProjects(config: Config, only?: string): ListResult {
+export function listProjects(config: Config, only: string | undefined, vault: VaultBackend): ListResult {
 	if (only) getProject(config, only)
 	const names = only ? [only] : Object.keys(config.projects)
-	return { projects: names.map((name) => projectInfo(config, name)) }
+	return { vault, projects: names.map((name) => projectInfo(config, name)) }
 }
 
 export function findVariable(config: Config, lookup: Lookup): FoundVariable | undefined {
@@ -99,8 +102,10 @@ export function getVariable(config: Config, lookup: Lookup, reveal: boolean): Ge
 		)
 	}
 	const { entry, source, secret } = found
+	if (hasRef(entry.value)) return { ...base, present: true, secret: true, type: "string", source, stored: "vault" }
 	const text = String(entry.value)
 	const result: GetResult = { ...base, present: true, secret, type: typeOf(entry.value), length: text.length, source }
+	if (secret) result.stored = "config"
 	if (!secret) result.hash = hashOf(text)
 	if (reveal) result.value = entry.value
 	return result
