@@ -14,8 +14,8 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 mkdir -p "$out"
-swiftc -O -target arm64-apple-macos11 "$source" -o "$work/arm64"
-swiftc -O -target x86_64-apple-macos11 "$source" -o "$work/x86_64"
+swiftc -O -suppress-warnings -target arm64-apple-macos11 "$source" -o "$work/arm64"
+swiftc -O -suppress-warnings -target x86_64-apple-macos11 "$source" -o "$work/x86_64"
 lipo -create "$work/arm64" "$work/x86_64" -output "$out/dotgen-auth"
 codesign --force --sign - "$out/dotgen-auth"
 chmod 755 "$out/dotgen-auth"

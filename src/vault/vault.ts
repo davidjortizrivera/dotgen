@@ -6,9 +6,9 @@ import { appendAudit, parentName } from "./audit.ts"
 import { parseDuration } from "./duration.ts"
 import { hasRef, refKeys, replaceRefs } from "./ref.ts"
 import { runCommand } from "./runner.ts"
-import { selectVault } from "./select.ts"
-import { cacheValid, cacheWrite, helperAuthenticator, ttyName } from "./touchid.ts"
-import type { AuditEntry, VaultBackend, VaultDeps, VaultFactory, VaultOptions } from "./types.ts"
+import { keychainStores, selectVault } from "./select.ts"
+import { cacheValid, cacheWrite, helperAuthenticator, helperPath, ttyName } from "./touchid.ts"
+import type { AuditEntry, KeychainAccess, KeychainStores, VaultBackend, VaultDeps, VaultFactory, VaultOptions } from "./types.ts"
 
 export function defaultDeps(): VaultDeps {
 	return {
@@ -29,6 +29,16 @@ export class Vault {
 
 	get backend(): VaultBackend {
 		return this.options.selection.backend
+	}
+
+	// How the keychain is reached: `security` or the helper; null where there's no keychain.
+	get access(): KeychainAccess | null {
+		return this.options.selection.store?.access ?? null
+	}
+
+	// Both ways into the keychain (for `dotgen vault access`).
+	get stores(): KeychainStores {
+		return this.options.deps.stores ?? keychainStores(this.options.deps.runner, helperPath(), this.options.touchId)
 	}
 
 	get touchId(): boolean {
@@ -57,6 +67,11 @@ export class Vault {
 
 	write(key: string, value: string) {
 		this.requireStore().set(key, value)
+	}
+
+	// Touch ID once for a batch of reads or changes done outside `read` (moving items between access modes).
+	authenticate(): { used: boolean; cached: boolean } {
+		return this.gate()
 	}
 
 	private gate(): { used: boolean; cached: boolean } {
@@ -92,12 +107,26 @@ export class Vault {
 		const values = new Map<string, string>()
 		if (unique.length === 0) return values
 		const store = this.requireStore()
-		const { used, cached } = this.gate()
 		const missing: string[] = []
-		for (const key of unique) {
-			const value = store.get(key)
-			if (value === undefined) missing.push(key)
-			else values.set(key, value)
+		let used: boolean
+		let cached: boolean
+		if (store.authenticates && store.getMany) {
+			// The helper asks for Touch ID itself, once for the whole batch (and the items carry the requirement).
+			used = this.options.touchId
+			cached = false
+			const found = store.getMany(unique, this.options.touchId ? { reason: `dotgen wants to read secrets (${this.options.command})` } : undefined)
+			for (const key of unique) {
+				const value = found.get(key)
+				if (value === undefined) missing.push(key)
+				else values.set(key, value)
+			}
+		} else {
+			;({ used, cached } = this.gate())
+			for (const key of unique) {
+				const value = store.get(key)
+				if (value === undefined) missing.push(key)
+				else values.set(key, value)
+			}
 		}
 		if (missing.length > 0) {
 			throw new DotgenError(`Not in the ${this.backend} vault: ${missing.join(", ")}. Store them with \`dotgen set --secret\`.`, "secret_missing")
@@ -118,7 +147,7 @@ export class Vault {
 
 export function openVault(config: Config, command: string, overrides: Partial<VaultDeps> = {}): Vault {
 	const deps = { ...defaultDeps(), ...overrides }
-	const selection = deps.selection ?? selectVault(deps.runner, process.platform, process.env.DOTGEN_VAULT)
+	const selection = deps.selection ?? selectVault(deps.runner, process.platform, process.env.DOTGEN_VAULT, { access: config.keychainAccess, touchId: config.touchId ?? false })
 	return new Vault({
 		selection,
 		touchId: config.touchId ?? false,

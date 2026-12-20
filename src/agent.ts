@@ -11,6 +11,7 @@ import { saveConfig } from "./save.ts"
 import { planSet, validateSet } from "./setvalue.ts"
 import { findShareCandidates } from "./share.ts"
 import { defaultSkillDir, installSkill, skillText } from "./skill.ts"
+import { renderAccess, vaultAccess } from "./vault/access.ts"
 import { renderLog, renderMigration, renderStatus, vaultLog, vaultMigrate, vaultStatus } from "./vault/commands.ts"
 import { defaultVault } from "./vault/vault.ts"
 import type { AgentFlags, CheckIssue, CheckResult, GetResult, ListResult, ProjectInfo, SetResult } from "./types.ts"
@@ -187,7 +188,14 @@ export async function runAgentCommand(command: string, rest: string[], flags: Ag
 
 		if (command === "vault") {
 			const [action, ...extra] = rest
-			if (extra.length > 0) usageError("dotgen vault status|migrate|log")
+			if (action === "access") {
+				const [mode, ...more] = extra
+				if ((mode !== "helper" && mode !== "security") || more.length > 0) usageError("dotgen vault access helper|security [--dry-run] [--json]")
+				const result = await vaultAccess(config, source, mode, openVault(config, "access"), flags.dryRun)
+				print(result, renderAccess(result))
+				return 0
+			}
+			if (extra.length > 0) usageError("dotgen vault status|migrate|access|log")
 			if (action === "status") {
 				const status = vaultStatus(config, source, openVault(config, "vault"))
 				print(status, renderStatus(status))
@@ -198,7 +206,7 @@ export async function runAgentCommand(command: string, rest: string[], flags: Ag
 				print(result, renderMigration(result))
 				return 0
 			}
-			usageError("dotgen vault status|migrate|log")
+			usageError("dotgen vault status|migrate|access|log")
 		}
 
 		throw new DotgenError(`Unknown command "${command}".`, "usage")

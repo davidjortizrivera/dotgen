@@ -16,6 +16,7 @@ function quote(text: string): string {
 // (`security -i`), so it never shows up in a process list. `keychain` is only for tests.
 export class KeychainStore implements SecretStore {
 	readonly backend = "keychain"
+	readonly access = "security"
 
 	constructor(
 		private readonly runner: CommandRunner,
@@ -44,10 +45,19 @@ export class KeychainStore implements SecretStore {
 		return this.fail("look up a secret", result.stderr)
 	}
 
+	// `-U` updates in place: a failed write never loses the previous value, and the item keeps its access list.
+	private addLine(key: string, encoded: string): string {
+		return `add-generic-password -U -s ${quote(service)} -a ${quote(key)} -w ${quote(encoded)}${this.keychain ? ` ${quote(this.keychain)}` : ""}\n`
+	}
+
+	// Whether `security -i` can take this secret (it reads one line of at most 4096 bytes).
+	fits(key: string, value: string): boolean {
+		return this.addLine(key, encodeValue(value)).length <= maxLine
+	}
+
 	set(key: string, value: string) {
 		const encoded = encodeValue(value)
-		// `-U` updates in place: a failed write never loses the previous value, and the item keeps its access list.
-		const line = `add-generic-password -U -s ${quote(service)} -a ${quote(key)} -w ${quote(encoded)}${this.keychain ? ` ${quote(this.keychain)}` : ""}\n`
+		const line = this.addLine(key, encoded)
 		if (line.length > maxLine) throw new DotgenError("That secret is too long for the macOS keychain tool (about 3.5 KB; `security -i` reads one line of at most 4096 bytes). Keep it in a file and reference its path instead.", "value_too_long")
 		const result = this.runner(security, ["-i"], line)
 		if (result.status !== 0 || /returned \d+/.test(`${result.stdout}${result.stderr}`)) {
@@ -71,5 +81,23 @@ export class KeychainStore implements SecretStore {
 			if (account) keys.push(account)
 		}
 		return keys.sort()
+	}
+
+	// Who each item's access list trusts, from `dump-keychain -a` (it lists attributes and ACLs, never values,
+	// so it asks for no authorization). `helper`: only dotgen-auth. `security`: the built-in tool is trusted.
+	accessModes(): Map<string, "security" | "helper" | "other"> {
+		const result = this.runner(security, ["dump-keychain", "-a", ...this.target()])
+		if (result.status !== 0) this.fail("inspect the access lists", result.stderr)
+		const modes = new Map<string, "security" | "helper" | "other">()
+		for (const block of result.stdout.split(/^keychain:/m)) {
+			if (!block.includes(`"svce"<blob>=${quote(service)}`)) continue
+			const account = /"acct"<blob>="((?:[^"\\]|\\.)*)"/.exec(block)?.[1]
+			if (!account) continue
+			const apps = [...block.matchAll(/^\s+\d+: (.+?) \(/gm)].map((match) => match[1]!)
+			if (apps.some((app) => app === security)) modes.set(account, "security")
+			else if (apps.length > 0 && apps.every((app) => app.endsWith("/dotgen-auth"))) modes.set(account, "helper")
+			else modes.set(account, "other")
+		}
+		return modes
 	}
 }

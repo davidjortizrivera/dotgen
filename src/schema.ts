@@ -52,6 +52,9 @@ export const config = z.strictObject({
 	secret: z.array(z.string().min(1)).optional(),
 	// Ask for Touch ID (or the Mac password) before any secret is read from the vault.
 	touchId: z.boolean().optional(),
+	// How dotgen reaches the macOS keychain. "security" (default): the built-in tool, which any process can
+	// also use. "helper": dotgen's own signed helper, the only application the items' access lists trust.
+	keychainAccess: z.enum(["security", "helper"]).optional(),
 	// How long one Touch ID stays valid in the same terminal, e.g. "10m".
 	touchIdCache: z.string().regex(durationPattern, "use a number and s, m, h or d, e.g. 10m").optional(),
 	// Per-project fields that `dotgen share` won't offer to move into `shared`.

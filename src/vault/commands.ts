@@ -9,6 +9,7 @@ import { readAudit } from "./audit.ts"
 import { parseDuration } from "./duration.ts"
 import { planMigration } from "./migrate.ts"
 import { collectRefs } from "./refs.ts"
+import { exposedCount } from "./access.ts"
 import { helperState } from "./touchid.ts"
 import type { AuditEntry, MigrationResult, VaultStatus } from "./types.ts"
 import type { Vault } from "./vault.ts"
@@ -18,6 +19,8 @@ export function vaultStatus(config: Config, source: string, vault: Vault): Vault
 	const missing = uses.filter((use) => !vault.has(use.key))
 	return {
 		vault: vault.backend,
+		access: vault.access,
+		exposed: exposedCount(vault),
 		touchId: vault.touchId,
 		touchIdCache: config.touchIdCache ?? null,
 		helper: helperState(),
@@ -32,11 +35,13 @@ export function vaultStatus(config: Config, source: string, vault: Vault): Vault
 export function renderStatus(status: VaultStatus): string {
 	const lines = [
 		`vault      ${status.vault}${status.vault === "file" ? " (no secure store: secrets stay as plain text in the config)" : ""}`,
+		...(status.access ? [`access     ${status.access === "helper" ? "helper (only dotgen's helper reads items without a macOS prompt)" : "security (any process can read them with `security find-generic-password`)"}`] : []),
 		`touch id   ${status.touchId ? `on${status.touchIdCache ? `, cached ${status.touchIdCache}` : ""}` : "off"} (helper: ${status.helper})`,
 		`stored     ${status.secrets} secret(s) in the vault`,
 		`config     ${status.references} reference(s), ${status.plain} secret(s) still as plain text`
 	]
 	for (const use of status.missing) lines.push(`✗ missing: "${use.key}" (${use.project} / ${use.target} / ${use.variable}, ${use.env})`)
+	if (status.exposed > 0) lines.push(`${status.exposed} item(s) can still be read with \`security\`: run \`dotgen vault access helper\` to lock them to the helper.`)
 	if (status.plain > 0) lines.push("Run `dotgen vault migrate` to move the plain-text secrets into the vault.")
 	if (status.backup && status.vault !== "file") lines.push("The config backup (config.ts.bak) may still hold old plain-text values: delete it once you've checked.")
 	return lines.join("\n")

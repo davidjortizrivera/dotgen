@@ -26,6 +26,7 @@ export interface ConfigInput<P> {
 	local?: string[]
 	secret?: string[]
 	touchId?: boolean
+	keychainAccess?: "security" | "helper"
 	touchIdCache?: string
 	portOffsets?: Record<string, number>
 	shared?: Record<string, TargetValues>
