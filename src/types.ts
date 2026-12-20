@@ -319,4 +319,6 @@ export interface RunOptions {
 	command: string[]
 	cwd: string
 	vault: Vault
+	// Whether a person is at a terminal (default: stdin is a TTY). Decides who delivers Ctrl-C.
+	interactive?: boolean
 }

@@ -297,7 +297,7 @@ function parse(argv: string[]) {
 	})
 }
 
-export async function main(argv: string[], io: { choose?: Chooser; askSecret?: SecretPrompt; vault?: VaultFactory } = {}): Promise<number> {
+export async function main(argv: string[], io: { choose?: Chooser; askSecret?: SecretPrompt; vault?: VaultFactory; interactive?: boolean } = {}): Promise<number> {
 	let parsed: ReturnType<typeof parse>
 	const separator = argv.indexOf("--")
 	const tail = separator === -1 ? [] : argv.slice(separator + 1)
@@ -328,8 +328,8 @@ export async function main(argv: string[], io: { choose?: Chooser; askSecret?: S
 		const file = configPath()
 		if (!existsSync(file)) throw new DotgenError(`${tildePath(file)} doesn't exist. Create it with \`dotgen init\`.`)
 		const editor = process.env.VISUAL || process.env.EDITOR || "vi"
-		// Through the shell, to support editors with arguments (`code -w`).
-		const result = spawnSync(`${editor} ${JSON.stringify(file)}`, { shell: true, stdio: "inherit" })
+		// Through the shell, to support editors with arguments (`code -w`); the path is single-quoted so nothing in it expands.
+		const result = spawnSync(`${editor} '${file.replaceAll("'", "'\\''")}'`, { shell: true, stdio: "inherit" })
 		return result.status ?? 1
 	}
 
@@ -354,7 +354,7 @@ export async function main(argv: string[], io: { choose?: Chooser; askSecret?: S
 
 	if (command === "run") {
 		if (rest.length > 0 || tail.length === 0) throw new DotgenError("Usage: dotgen run [--env <env>] [--project <name>] [--target <name>] -- <command> [args…]", "usage")
-		return runWithSecrets(config, { project: values.project, target: values.target, env: values.env, command: tail, cwd: process.cwd(), vault: openVault(config, "run") })
+		return runWithSecrets(config, { project: values.project, target: values.target, env: values.env, command: tail, cwd: process.cwd(), vault: openVault(config, "run"), interactive: io.interactive })
 	}
 
 	if (command === "share") {
@@ -418,7 +418,7 @@ export async function main(argv: string[], io: { choose?: Chooser; askSecret?: S
 		return 0
 	}
 
-	if (rest.length > 1) throw new DotgenError(`Demasiados argumentos.\n\n${usage}`)
+	if (rest.length > 1) throw new DotgenError(`Too many arguments.\n\n${usage}`, "usage")
 	const [name, env] = rest.length === 1 ? [command, rest[0]!] : [detectProject(config, process.cwd()), command]
 	generate(config, name, env, flags, openVault(config, "generate"))
 	return 0

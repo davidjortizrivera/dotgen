@@ -123,6 +123,50 @@ describe("dotgen run", () => {
 		expect(code).toBe(143)
 	})
 
+	// A child that reports on the probe file which signals it got, and stays up until SIGTERM.
+	const signalCounter = () => [
+		"-e",
+		`const fs = require("fs"); const seen = []; const save = () => fs.writeFileSync(process.argv[1], JSON.stringify(seen));
+process.on("SIGINT", () => { seen.push("INT"); save() }); process.on("SIGTERM", () => { seen.push("TERM"); save(); process.exit(0) });
+save(); setTimeout(() => {}, 20000)`,
+		probe
+	]
+	const seenSignals = async (minimum: number): Promise<string[]> => {
+		for (let attempt = 0; attempt < 200; attempt++) {
+			const seen = existsSync(probe) ? (JSON.parse(readFileSync(probe, "utf8") || "[]") as string[]) : []
+			if (seen.length >= minimum) return seen
+			await new Promise((wake) => setTimeout(wake, 25))
+		}
+		return []
+	}
+
+	it("forwards SIGTERM sent to dotgen to the child", async () => {
+		const running = main(["run", "--", process.execPath, ...signalCounter()], { vault: factory })
+		await seenSignals(0)
+		await new Promise((wake) => setTimeout(wake, 300))
+		process.kill(process.pid, "SIGTERM")
+		expect(await running).toBe(0)
+		expect(await seenSignals(1)).toEqual(["TERM"])
+	})
+
+	it("forwards SIGINT without a terminal, but doesn't double it at one (the terminal already sent it)", async () => {
+		const piped = main(["run", "--", process.execPath, ...signalCounter()], { vault: factory, interactive: false })
+		await new Promise((wake) => setTimeout(wake, 300))
+		process.kill(process.pid, "SIGINT")
+		expect(await seenSignals(1)).toEqual(["INT"])
+		process.kill(process.pid, "SIGTERM")
+		await piped
+
+		writeFileSync(probe, "[]")
+		const interactive = main(["run", "--", process.execPath, ...signalCounter()], { vault: factory, interactive: true })
+		await new Promise((wake) => setTimeout(wake, 300))
+		process.kill(process.pid, "SIGINT")
+		await new Promise((wake) => setTimeout(wake, 300))
+		expect(JSON.parse(readFileSync(probe, "utf8"))).toEqual([])
+		process.kill(process.pid, "SIGTERM")
+		await interactive
+	})
+
 	it("picks the target from the current folder, or --target", async () => {
 		process.chdir(join(project, "apps", "frontend"))
 		await main(["run", "--", process.execPath, ...dumpEnv(["VITE_MAPS_KEY", "AUTH_API_TOKEN"])], { vault: factory })
@@ -151,7 +195,7 @@ describe("dotgen run", () => {
 	})
 
 	it("reports a command that doesn't exist", async () => {
-		await expect(main(["run", "--", "dotgen-no-such-program"], { vault: factory })).rejects.toThrow(/Couldn't run/)
+		await expect(main(["run", "--", "dotgen-no-such-program"], { vault: factory })).rejects.toMatchObject({ message: expect.stringMatching(/Couldn't run.*not found/), exitCode: 127 })
 	})
 
 	it("lets Vite read VITE_ variables from the process environment", async () => {

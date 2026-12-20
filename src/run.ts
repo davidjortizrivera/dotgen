@@ -31,12 +31,21 @@ function pickTarget(name: string, project: Project, requested: string | undefine
 	throw new DotgenError(`${name} has several targets (${names.join(", ")}) and the current folder isn't inside one: choose with --target.`, "usage")
 }
 
-function wait(command: string[], variables: Record<string, string>): Promise<number> {
+// A command that can't start follows the shell's convention: 127 not found, 126 not executable.
+function startFailure(program: string, error: NodeJS.ErrnoException): DotgenError {
+	if (error.code === "ENOENT") return new DotgenError(`Couldn't run ${program}: command not found. Is it installed and on your PATH?`, "command_failed", 127)
+	if (error.code === "EACCES") return new DotgenError(`Couldn't run ${program}: permission denied. Is it executable?`, "command_failed", 126)
+	return new DotgenError(`Couldn't run ${program}: ${error.message}`, "command_failed")
+}
+
+function wait(command: string[], variables: Record<string, string>, interactive: boolean): Promise<number> {
 	const [program, ...args] = command
 	return new Promise((done, fail) => {
 		const child = spawn(program!, args, { stdio: "inherit", env: { ...process.env, ...variables } })
+		// At a terminal, Ctrl-C already reaches the child (same foreground process group): forwarding it
+		// too would interrupt it twice, and many dev servers treat the second one as "kill now".
 		const handlers = forwarded.map((signal) => {
-			const handler = () => void child.kill(signal)
+			const handler = signal === "SIGINT" && interactive ? () => undefined : () => void child.kill(signal)
 			process.on(signal, handler)
 			return { signal, handler }
 		})
@@ -45,7 +54,7 @@ function wait(command: string[], variables: Record<string, string>): Promise<num
 		}
 		child.on("error", (error) => {
 			release()
-			fail(new DotgenError(`Couldn't run ${program}: ${error.message}`, "command_failed"))
+			fail(startFailure(program!, error))
 		})
 		child.on("exit", (code, signal) => {
 			release()
@@ -66,5 +75,5 @@ export async function runWithSecrets(config: Config, options: RunOptions): Promi
 	const entries = resolveEntries(flatten(values[target] ?? {}, [target]), vault)
 	const variables: Record<string, string> = {}
 	for (const entry of entries) variables[entry.name] = String(entry.value)
-	return wait(command, variables)
+	return wait(command, variables, options.interactive ?? process.stdin.isTTY === true)
 }

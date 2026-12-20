@@ -1,7 +1,8 @@
 // touchid.ts
 import { spawnSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+import { writeAtomic } from "../atomic.ts"
 import { configDir } from "../config.ts"
 import { packageRoot } from "../init.ts"
 import type { Authenticator } from "./types.ts"
@@ -35,7 +36,10 @@ function cachePath(): string {
 }
 
 // The cache belongs to a terminal: a process without a tty (an agent's shell) never gets or leaves one.
-export function ttyName(): string | undefined {
+// Also needs a terminal on stdin: a process whose stdio is piped (an agent's shell inside the same
+// terminal window still reports that window's tty) never counts as the person at the keyboard.
+export function ttyName(stdinIsTty: boolean | undefined = process.stdin.isTTY): string | undefined {
+	if (!stdinIsTty) return undefined
 	const result = spawnSync("ps", ["-o", "tty=", "-p", String(process.pid)], { encoding: "utf8" })
 	const name = result.stdout.trim()
 	return name === "" || name.startsWith("?") ? undefined : name
@@ -44,6 +48,9 @@ export function ttyName(): string | undefined {
 export function cacheValid(tty: string | undefined, now: number): boolean {
 	if (!tty || !existsSync(cachePath())) return false
 	try {
+		// A symlink or a file somebody else owns is not our cache.
+		const stat = lstatSync(cachePath())
+		if (!stat.isFile() || stat.uid !== process.getuid?.()) return false
 		const data: unknown = JSON.parse(readFileSync(cachePath(), "utf8"))
 		if (typeof data !== "object" || data === null) return false
 		const entry: Record<string, unknown> = { ...data }
@@ -56,6 +63,5 @@ export function cacheValid(tty: string | undefined, now: number): boolean {
 export function cacheWrite(tty: string | undefined, now: number, ms: number) {
 	if (!tty || ms <= 0) return
 	mkdirSync(configDir(), { recursive: true, mode: 0o700 })
-	writeFileSync(cachePath(), JSON.stringify({ tty, until: now + ms }), { mode: 0o600 })
-	chmodSync(cachePath(), 0o600)
+	writeAtomic(cachePath(), JSON.stringify({ tty, until: now + ms }), 0o600)
 }

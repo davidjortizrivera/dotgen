@@ -45,11 +45,15 @@ export class KeychainStore implements SecretStore {
 	}
 
 	set(key: string, value: string) {
-		this.delete(key)
-		const line = `add-generic-password -s ${quote(service)} -a ${quote(key)} -w ${quote(encodeValue(value))}${this.keychain ? ` ${quote(this.keychain)}` : ""}\n`
+		const encoded = encodeValue(value)
+		// `-U` updates in place: a failed write never loses the previous value, and the item keeps its access list.
+		const line = `add-generic-password -U -s ${quote(service)} -a ${quote(key)} -w ${quote(encoded)}${this.keychain ? ` ${quote(this.keychain)}` : ""}\n`
 		if (line.length > maxLine) throw new DotgenError("That secret is too long for the macOS keychain tool (about 3.5 KB; `security -i` reads one line of at most 4096 bytes). Keep it in a file and reference its path instead.", "value_too_long")
 		const result = this.runner(security, ["-i"], line)
-		if (result.status !== 0 || /returned \d+/.test(`${result.stdout}${result.stderr}`)) this.fail("store a secret", `${result.stderr}${result.stdout}`.replaceAll(value, "***"))
+		if (result.status !== 0 || /returned \d+/.test(`${result.stdout}${result.stderr}`)) {
+			const text = `${result.stderr}${result.stdout}`
+			this.fail("store a secret", [value, encoded].filter((secret) => secret !== "").reduce((masked, secret) => masked.replaceAll(secret, "***"), text))
+		}
 	}
 
 	delete(key: string) {

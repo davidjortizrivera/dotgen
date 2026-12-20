@@ -1,6 +1,6 @@
 // audit.ts
 import { spawnSync } from "node:child_process"
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs"
+import { chmodSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs"
 import { basename, join } from "node:path"
 import { configDir } from "../config.ts"
 import { DotgenError } from "../errors.ts"
@@ -20,7 +20,13 @@ export function appendAudit(entries: AuditEntry[]) {
 	if (entries.length === 0) return
 	try {
 		mkdirSync(configDir(), { recursive: true, mode: 0o700 })
-		appendFileSync(auditPath(), entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""), { mode: 0o600 })
+		// O_NOFOLLOW: a symlink planted at audit.log is refused instead of written through.
+		const descriptor = openSync(auditPath(), constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600)
+		try {
+			writeSync(descriptor, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""))
+		} finally {
+			closeSync(descriptor)
+		}
 		chmodSync(auditPath(), 0o600)
 	} catch {
 		throw new DotgenError(`Couldn't write the read log (${auditPath()}), so no secret was read.`, "audit_failed")

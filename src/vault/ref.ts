@@ -10,8 +10,8 @@ const keyPattern = /^[A-Za-z0-9_./:-]{1,200}$/
 export const placeholder = "secret"
 
 export function secretRef(key: string): string {
-	if (typeof key !== "string" || !keyPattern.test(key)) {
-		throw new DotgenError("secret(key): the key can only use letters, digits and _ . / : - (up to 200 characters).", "invalid_key")
+	if (typeof key !== "string" || !keyPattern.test(key) || key.split("/").some((part) => part === "..")) {
+		throw new DotgenError("secret(key): the key can only use letters, digits and _ . / : - (up to 200 characters, no `..` parts).", "invalid_key")
 	}
 	return `${open}${key}${close}`
 }

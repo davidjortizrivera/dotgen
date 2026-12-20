@@ -46,8 +46,8 @@ describe("keychain store (fake runner)", () => {
 	it("hands the secret to security on stdin, never in argv", () => {
 		const { runner, calls } = fakeRunner()
 		new KeychainStore(runner).set("myapp/dev/X", secret)
-		expect(calls.map((call) => call.args[0])).toEqual(["delete-generic-password", "-i"])
-		expect(calls[1]!.input).toContain("add-generic-password")
+		expect(calls.map((call) => call.args[0])).toEqual(["-i"])
+		expect(calls[0]!.input).toContain("add-generic-password -U")
 		expect(JSON.stringify(calls)).toContain("add-generic-password")
 		const argv = calls.flatMap((call) => [call.command, ...call.args]).join(" ")
 		expect(argv).not.toContain("Sup3r")
@@ -71,6 +71,19 @@ describe("keychain store (fake runner)", () => {
 		} catch (error) {
 			expect(String(error)).not.toContain("S3cret")
 		}
+	})
+
+	it("masks the encoded form of a secret too, and never deletes before writing", () => {
+		const odd = "ñandú-s3cret"
+		const { runner, calls } = fakeRunner((call) => (call.args[0] === "-i" ? { status: 1, stderr: `bad ${call.input}` } : {}))
+		expect(() => new KeychainStore(runner).set("k", odd)).toThrow(/couldn't store/)
+		try {
+			new KeychainStore(runner).set("k", odd)
+		} catch (error) {
+			expect(String(error)).not.toContain(Buffer.from(odd).toString("base64"))
+			expect(String(error)).not.toContain("s3cret")
+		}
+		expect(calls.some((call) => call.args[0] === "delete-generic-password")).toBe(false)
 	})
 
 	it("lists only dotgen's items", () => {

@@ -5,7 +5,9 @@ export class DotgenError extends Error {
 
 	constructor(
 		message: string,
-		readonly code: string = "error"
+		readonly code: string = "error",
+		// The process exit code the CLI uses for this error.
+		readonly exitCode: number = 1
 	) {
 		super(message)
 	}

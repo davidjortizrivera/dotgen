@@ -14,6 +14,6 @@ main(process.argv.slice(2)).then(
 	(error: unknown) => {
 		if (!expected(error)) throw error
 		console.error(`✗ ${error.message}`)
-		process.exit(1)
+		process.exit(error instanceof DotgenError ? error.exitCode : 1)
 	}
 )

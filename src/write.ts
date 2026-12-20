@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process"
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname } from "node:path"
+import { modeOf, writeAtomic } from "./atomic.ts"
 import { DotgenError } from "./errors.ts"
 import { escapeValue } from "./escape.ts"
 import type { Loader } from "./schema.ts"
@@ -59,9 +60,9 @@ export function writeGenerated(file: string, content: string, options: WriteOpti
 		status = current === content ? "unchanged" : "updated"
 	}
 	if (dryRun) return { file, status, written: false }
-	if (status !== "unchanged") writeFileSync(file, content, mode === undefined ? undefined : { mode })
-	// `mode` only applies on create, so it's also forced on existing files.
-	if (mode !== undefined) chmodSync(file, mode)
+	// The mode applies from creation, so a file with secrets is never readable by others, not even briefly.
+	if (status !== "unchanged") writeAtomic(file, content, mode ?? modeOf(file, 0o644))
+	else if (mode !== undefined) chmodSync(file, mode)
 	return { file, status, written: status !== "unchanged" }
 }
 
