@@ -33,7 +33,8 @@
 	},
 	"files": [
 		"dist",
-		"skills"
+		"skills",
+		"helper/bin"
 	],
 	"os": [
 		"darwin",
@@ -44,6 +45,7 @@
 	},
 	"scripts": {
 		"build": "tsc -p tsconfig.build.json && chmod +x dist/cli.js",
+		"build:helper": "sh scripts/build-helper.sh",
 		"typecheck": "tsc --noEmit",
 		"test": "vitest run",
 		"prepublishOnly": "bun run typecheck && bun run test && bun run build"

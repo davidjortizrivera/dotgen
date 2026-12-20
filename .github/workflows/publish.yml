@@ -9,7 +9,18 @@ permissions:
   id-token: write
 
 jobs:
+  helper:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh scripts/build-helper.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dotgen-auth
+          path: helper/bin/dotgen-auth
+
   publish:
+    needs: helper
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -18,6 +29,11 @@ jobs:
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          name: dotgen-auth
+          path: helper/bin
+      - run: chmod 755 helper/bin/dotgen-auth
       - run: bun install --frozen-lockfile
       - run: npm publish --provenance
         env:

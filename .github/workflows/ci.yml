@@ -18,3 +18,20 @@ jobs:
       - run: bun run typecheck
       - run: bun run test
       - run: bun run build
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: bun install --frozen-lockfile
+      - run: bun run build:helper
+      - run: ./helper/bin/dotgen-auth --check || test $? -eq 2
+      - run: bun run test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dotgen-auth
+          path: helper/bin/dotgen-auth
