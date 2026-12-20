@@ -71,6 +71,8 @@ dotgen development                             # generate .env, env.d.ts, and en
 | `dotgen list [project]` | Projects, targets, environments, variables (never values), and ports. |
 | `dotgen get <project> <target> <NAME>` | One variable's metadata: type, length, source, and a short hash for non-secrets. `--reveal` prints non-secret values. |
 | `dotgen set <project> <target> <NAME> <value>` | Sets a non-secret value in the config. `--secret` asks for the value at the terminal. |
+| `dotgen run [--env] [--target] -- <command>` | Runs a command with the target's variables (secrets included) in its environment; writes no file. |
+| `dotgen vault status \| migrate \| log` | The local vault: where secrets live, move plain-text ones in, and who read them. See [Local vault](#local-vault). |
 | `dotgen skill install` | Installs the AI-agent skill into `~/.claude/skills/dotgen`. |
 | `dotgen ports` | Shows the port table and flags collisions. |
 | `dotgen ports <project> <seed>` | Sets a project's port seed, and fails without writing if it collides. |
@@ -105,12 +107,78 @@ dotgen set --secret myapp backend DATABASE_PASSWORD      # prompts, hidden: only
 
 | Command | Shape |
 |---|---|
-| `list` | `{"projects": [{"name", "path", "seed", "ports": {"backend": 5011}, "environments": ["development"], "targets": [{"name", "dir", "loader", "variables": [{"name", "path", "secret", "environments": {"development": {"hasValue", "type", "source"}}}]}]}]}`; `source` is `shared`, `project` or `derived`. |
+| `list` | `{"vault": "keychain", "projects": [{"name", "path", "seed", "ports": {"backend": 5011}, "environments": ["development"], "targets": [{"name", "dir", "loader", "variables": [{"name", "path", "secret", "stored?", "environments": {"development": {"hasValue", "type", "source"}}}]}]}]}`; `source` is `shared`, `project` or `derived`. |
 | `get` | `{"project", "target", "env", "name", "present", "secret", "type", "length", "source"}` plus `"hash"` (12-hex sha256) for non-secrets only, and `"value"` with `--reveal`; a variable that isn't set is `{"present": false}`. |
 | `set` | `{"project", "target", "env", "name", "secret", "type", "length", "changed", "created", "dryRun", "next"}` plus `"value"` for non-secrets; `next` is the command that regenerates the files. |
-| `check` | `{"ok", "errors", "warnings", "issues": [{"code", "severity", "message", "project?", "env?", "target?", "variable?"}]}`; codes: `port_conflict`, `unique_conflict`, `path_missing`, `unsafe_value`, `stale_env`, `stale_types`, `missing_variable` (warning), `type_mismatch` (warning), `repeated_value` (warning). |
+| `check` | `{"ok", "errors", "warnings", "issues": [{"code", "severity", "message", "project?", "env?", "target?", "variable?"}]}`; codes: `port_conflict`, `unique_conflict`, `path_missing`, `unsafe_value`, `stale_env`, `stale_types`, `missing_variable` (warning), `type_mismatch` (warning), `secret_missing`, `repeated_value` (warning). |
 
-Error codes include `usage`, `config_missing`, `config_load`, `config_invalid`, `project_not_found`, `target_not_found`, `env_not_found`, `variable_not_found`, `invalid_value`, `secret_value`, `secret_variable`, `secret_argument` and `no_tty`.
+Error codes include `usage`, `config_missing`, `config_load`, `config_invalid`, `project_not_found`, `target_not_found`, `env_not_found`, `variable_not_found`, `invalid_value`, `secret_value`, `secret_variable`, `secret_argument`, `no_tty`, `vault_unavailable`, `vault_error`, `secret_missing`, `touchid_denied`, `touchid_unavailable`, `audit_failed` and `value_too_long`.
+
+## Local vault
+
+Secrets don't have to live as plain text in `config.ts` or in generated files. dotgen can keep them in your operating system's own secure store and put a reference in the config instead:
+
+```ts
+password: secret("myapp/development/backend/DATABASE_PASSWORD")
+```
+
+| OS | Store | How the secret travels |
+|---|---|---|
+| macOS | login Keychain, through the built-in `/usr/bin/security` | on stdin of `security -i`; reads use `-w` and come back on stdout. It never appears in a process list. |
+| Linux | Secret Service (GNOME Keyring, KWallet) through `secret-tool` | on stdin of `secret-tool store` |
+| Windows | none | no safe way to hand Credential Manager a secret without putting it in argv, so it isn't supported |
+
+Without a store, everything works as before (plain values in the config). dotgen warns once when you set a secret and `list --json` reports `"vault": "file"`. The macOS Passwords app and iCloud sync aren't supported (they need an Apple Developer team); the store interface (`src/vault/types.ts`) is open for it.
+
+**Keys.** Items live under the service `dotgen`, with the key as the account: `<project>/<env>/<target>/<NAME>` (or `shared/<env>/<target>/<NAME>`). A key can be anything made of letters, digits and `_ . / : -`, so two projects can share one on purpose. On macOS a value longer than about 3.5 KB is refused (`security -i` reads one line of at most 4096 bytes). Values with newlines or non-ASCII characters are stored base64-encoded (`dotgen-b64:` prefix).
+
+```sh
+dotgen set --secret myapp backend DATABASE_PASSWORD   # prompts, stores in the vault, writes the reference
+dotgen vault migrate --dry-run                        # what would move (never values)
+dotgen vault migrate                                  # move every plain-text secret; backup in config.ts.bak
+dotgen vault status                                   # backend, Touch ID, counts, missing references
+dotgen vault log --since 1d                           # who read what
+```
+
+**Migrating.** `dotgen vault migrate` moves every string secret in `shared` and in each project (by name, by the `secret` list, or by credential URL) into the store and replaces it with `secret("key")`, adding the import if needed. It is idempotent. The previous config is saved as `config.ts.bak` and **still contains the old plain values**: delete it once you've checked. It never prints values. A reference with nothing stored shows up as `secret_missing` in `dotgen check` and `vault status`.
+
+### `dotgen run`: the secure path
+
+```sh
+cd ~/Projects/myapp/apps/backend
+dotgen run -- bun dev                      # the target comes from the current folder
+dotgen run --env production --target frontend -- bunx vite build
+```
+
+`dotgen run` resolves the target's variables (secrets from the vault included), starts the command with them in its environment and writes no file. Stdio, signals (INT, TERM, HUP) and the exit code are forwarded, and dotgen prints nothing itself. Use `--project` outside a project folder and `--target` when the project has several targets and you aren't inside one.
+
+- Bun reads `process.env` first, so these values win over any dotenv file.
+- Vite's `import.meta.env` gets `VITE_*` variables from the process environment (Vite lets variables that already exist at launch override dotenv files; the test suite checks this with `loadEnv`). Only `VITE_`-prefixed ones reach the browser bundle.
+- Caveats: a tool that re-spawns itself with a clean environment loses them; `vite build` inlines `VITE_*` values into the output, so that output holds the secret; a tool that insists on a dotenv file still needs `dotgen <env>`, which writes the real values to a `600` file.
+
+### Touch ID
+
+```ts
+export default defineConfig({
+	touchId: true,
+	touchIdCache: "10m", // optional: no second prompt in the same terminal for 10 minutes
+	…
+})
+```
+
+With `touchId: true`, every read of a secret (`generate`, `run`) first asks for Touch ID (or your Mac password if there is no sensor) through a small signed helper, `helper/bin/dotgen-auth` (Swift, LocalAuthentication). This is what stops an agent from running `dotgen run -- env` or regenerating files to see your secrets: a physical touch is required each time. One prompt covers a whole command. The cache is tied to the terminal (tty): a process without one, like an agent's shell, never gets or leaves a cached touch. If the helper is missing or fails, dotgen says so and reads nothing. It is only offered on macOS (elsewhere `touchId: true` fails closed).
+
+The helper ships prebuilt (universal arm64 + x86_64, ad-hoc signed). To rebuild it: `bun run build:helper`.
+
+**What it doesn't cover.** The gate sits in dotgen. A process with a shell can still call `security find-generic-password -s dotgen …` itself, or set `touchId: false` in `config.ts` if you let it edit that file. Block those in your agent's permissions (deny `security`, `secret-tool`, and edits to `~/.config/dotgen`); dotgen's skill already tells agents not to.
+
+### Read log
+
+Every secret read (`generate`, `run`, `migrate`) appends a JSON line to `~/.config/dotgen/audit.log` (`600`): time, key, command, cwd, parent process name, and whether Touch ID was used (or a cached touch). Never the value. If it can't be written, nothing is read. `dotgen vault log [--since 1d] [--json]` shows it.
+
+### dotgen vs a cloud vault
+
+A cloud vault (Azure Key Vault and the like) is shared, remote and permissioned by a service: right for production and teams. dotgen's vault is local to one machine and one person: nothing leaves the laptop, there's no network or service account to leak, and it fits the dev loop (`dotgen run -- bun dev`) with ports, types and per-project layering already attached. Use both: dotgen for development, the cloud vault for deployed environments.
 
 ## Config
 
