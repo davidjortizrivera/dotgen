@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs"
 import { configPath, getProject, loadConfig } from "./config.ts"
 import { DotgenError } from "./errors.ts"
+import { red, yellow } from "./color.ts"
 import { checkIssues } from "./generate.ts"
 import { permissionWarning } from "./init.ts"
 import { getVariable, listProjects } from "./inspect.ts"
@@ -129,7 +130,7 @@ export async function runAgentCommand(command: string, rest: string[], flags: Ag
 		const openVault = flags.vault ?? defaultVault
 		secrets = secretValues(config)
 		const warning = flags.json ? undefined : permissionWarning(source)
-		if (warning) err(`⚠ ${warning}`)
+		if (warning) err(`${yellow("⚠")} ${warning}`)
 
 		if (command === "list") {
 			if (rest.length > 1) usageError("dotgen list [project] [--json]")
@@ -149,7 +150,7 @@ export async function runAgentCommand(command: string, rest: string[], flags: Ag
 			const result = summarize(issues)
 			if (flags.json) out(JSON.stringify(result, null, 2))
 			else {
-				for (const issue of issues) err(`${issue.severity === "error" ? "✗" : "⚠"} ${issue.message}`)
+				for (const issue of issues) err(`${issue.severity === "error" ? red("✗") : yellow("⚠")} ${issue.message}`)
 				if (result.ok) out("Config is valid.")
 			}
 			return result.ok ? 0 : 1
@@ -176,7 +177,7 @@ export async function runAgentCommand(command: string, rest: string[], flags: Ag
 			const plan = await planSet(config, readFileSync(source, "utf8"), { project, target, name, env: flags.env, secret: flags.secret, dryRun: flags.dryRun, backend: vault.backend, value, ask })
 			if (flags.secret && vault.backend === "file" && !flags.json && !warnedFile) {
 				warnedFile = true
-				err("⚠ No secure store on this machine (macOS Keychain or libsecret): the secret stays as plain text in the config.")
+				err(`${yellow("⚠")} No secure store on this machine (macOS Keychain or libsecret): the secret stays as plain text in the config.`)
 			}
 			if (plan.result.changed && !flags.dryRun) {
 				if (plan.storeWrite) vault.write(plan.storeWrite.key, plan.storeWrite.value)
@@ -217,7 +218,7 @@ export async function runAgentCommand(command: string, rest: string[], flags: Ag
 			return 1
 		}
 		if (flags.json) out(JSON.stringify({ error: { code: error.code, message: error.message } }, null, 2))
-		else err(`✗ ${error.message}`)
+		else err(`${red("✗")} ${error.message}`)
 		return 1
 	}
 }

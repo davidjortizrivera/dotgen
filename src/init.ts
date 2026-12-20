@@ -8,6 +8,10 @@ import { tildePath } from "./write.ts"
 // Root of the installed package (works the same from `src/` and from `dist/`).
 export const packageRoot = fileURLToPath(new URL("..", import.meta.url))
 
+export function packageVersion(): string {
+	return (JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as { version: string }).version
+}
+
 export function packageName(): string {
 	return (JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as { name: string }).name
 }

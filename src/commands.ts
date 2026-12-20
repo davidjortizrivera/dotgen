@@ -3,11 +3,13 @@ import { existsSync, readFileSync, statSync } from "node:fs"
 import { relative, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { agentCommands, runAgentCommand } from "./agent.ts"
+import { yellow } from "./color.ts"
+import { completionScript, helpFor, overview } from "./help.ts"
 import { configPath, detectProject, expandHome, getProject, loadConfig } from "./config.ts"
 import { DotgenError } from "./errors.ts"
 import { generateProject } from "./generate.ts"
 import { applyImport, discoverEnvFiles, envFromFileName, planImports } from "./import.ts"
-import { initConfig, permissionWarning } from "./init.ts"
+import { initConfig, packageVersion, permissionWarning } from "./init.ts"
 import { portRows, projectPorts, renderPorts } from "./ports.ts"
 import { availableEnvs } from "./resolve.ts"
 import type { Config } from "./schema.ts"
@@ -22,46 +24,6 @@ import type { VaultFactory } from "./vault/types.ts"
 import { defaultVault, type Vault } from "./vault/vault.ts"
 import { display, tildePath } from "./write.ts"
 
-const usage = `Usage:
-  dotgen init                     Create an example config
-  dotgen edit                     Open the config in $EDITOR
-  dotgen <env>                    Generate the project in the current folder
-  dotgen <project> <env>          Generate that project
-  dotgen all <env>                Generate that environment for every project
-  dotgen check [project] [--json] Validate everything without writing (non-zero exit on errors)
-  dotgen list [project] [--json]  Projects, targets, environments, variables (never values), ports
-  dotgen get <project> <target> <NAME> [--env <env>] [--reveal] [--json]
-                                  A variable's metadata; --reveal prints non-secret values only
-  dotgen set <project> <target> <NAME> <value> [--env <env>]
-                                  Set a non-secret value in the config
-  dotgen set --secret <project> <target> <NAME> [--env <env>]
-                                  Same for a secret: typed hidden at the terminal, never an argument
-  dotgen run [--env <env>] [--project <name>] [--target <name>] -- <command…>
-                                  Run a command with the target's variables (secrets included) in its environment; writes no file
-  dotgen vault status [--json]    Which store holds the secrets, how many, and which references are missing
-  dotgen vault migrate [--dry-run] [--json]
-                                  Move the plain-text secrets from the config into the vault
-  dotgen vault log [--since 1d] [--json]
-                                  Every secret read (time, key, command, folder, parent process, Touch ID); never values
-  dotgen skill install [--print]  Install the AI-agent skill into ~/.claude/skills/dotgen
-  dotgen ports                    Show the port table per project
-  dotgen ports <project> <seed> [<target>=<port> ...]
-                                  Set the seed (backend = +1, frontend = +2) or explicit ports
-  dotgen share                    Find values repeated across projects and pick which move to shared
-  dotgen share --only <fields> | --yes [--skip <fields>] [--local <fields>]
-                                  The same without prompting (comma-separated fields; a prefix includes everything below it)
-  dotgen import <file> [env] [--project <name>] [--target <name>]
-                                  Add or update the file's variables in the config
-  dotgen import <folder> [env] [--project <name>]
-                                  Find the env files under the folder and import them all
-
-Options:
-  --dry-run   Show which files would be written, without writing
-  --force     Allow overwriting files dotgen didn't generate
-  -v, --verbose
-              Show values (secrets only by length) in import, share, and --dry-run
-  --json      Machine-readable output for check, list, get, set and vault (errors too: {"error": {"code", "message"}})`
-
 const statusLabel: Record<WriteStatus, string> = {
 	created: "created",
 	updated: "updated",
@@ -69,7 +31,7 @@ const statusLabel: Record<WriteStatus, string> = {
 }
 
 function warn(message: string) {
-	console.error(`⚠ ${message}`)
+	console.error(`${yellow("⚠")} ${message}`)
 }
 
 async function load(): Promise<Config> {
@@ -292,7 +254,8 @@ function parse(argv: string[]) {
 			only: { type: "string" },
 			skip: { type: "string" },
 			local: { type: "string" },
-			help: { type: "boolean", short: "h", default: false }
+			help: { type: "boolean", short: "h", default: false },
+			version: { type: "boolean", short: "V", default: false }
 		}
 	})
 }
@@ -314,9 +277,33 @@ export async function main(argv: string[], io: { choose?: Chooser; askSecret?: S
 	const flags = { force: values.force, dryRun: values["dry-run"], verbose: values.verbose }
 	const [command, ...rest] = positionals
 
-	if (!command || values.help) {
-		console.log(usage)
-		return command || values.help ? 0 : 1
+	if (values.version) {
+		console.log(packageVersion())
+		return 0
+	}
+
+	if (command === "help" || values.help) {
+		const topic = command === "help" ? rest[0] : command
+		if (!topic) {
+			console.log(overview())
+			return 0
+		}
+		const text = helpFor(topic)
+		if (!text) throw new DotgenError(`No help for "${topic}". Run \`dotgen --help\` to see the commands.`, "usage")
+		console.log(text)
+		return 0
+	}
+
+	if (!command) {
+		console.log(overview())
+		return 1
+	}
+
+	if (command === "completion") {
+		const script = rest.length === 1 ? completionScript(rest[0]!) : undefined
+		if (!script) throw new DotgenError("Usage: dotgen completion zsh|bash|fish", "usage")
+		process.stdout.write(script)
+		return 0
 	}
 
 	if (command === "init") {
@@ -418,7 +405,7 @@ export async function main(argv: string[], io: { choose?: Chooser; askSecret?: S
 		return 0
 	}
 
-	if (rest.length > 1) throw new DotgenError(`Too many arguments.\n\n${usage}`, "usage")
+	if (rest.length > 1) throw new DotgenError("Too many arguments. Run `dotgen --help` to see the usage.", "usage")
 	const [name, env] = rest.length === 1 ? [command, rest[0]!] : [detectProject(config, process.cwd()), command]
 	generate(config, name, env, flags, openVault(config, "generate"))
 	return 0
