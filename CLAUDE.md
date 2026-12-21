@@ -10,6 +10,8 @@
 
 ## Notes
 
+- Shared terms: `GLOSSARY.md`; use its names in code, docs and CLI help.
+
 - Code style: `~/Projects/orc/docs/style/typescript.md`.
 - Tests use temp dirs and `DOTGEN_CONFIG_DIR`; never touch `~/.config/dotgen`.
 - Secrets never reach stdout/stderr of any command: `tests/agent.test.ts` guards it. Keep `src/secrets.ts` as the one place that decides what is secret.
