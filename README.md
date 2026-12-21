@@ -63,7 +63,7 @@ bun add -g @davidjortizrivera/dotgen
 | `dotgen <env>` | Generates the project in the current folder. |
 | `dotgen <project> <env>` | Generates that project. |
 | `dotgen all <env>` | Generates that environment for every project. |
-| `dotgen run [--env] [--target] -- <command>` | Runs a command with the target's variables (secrets included) in its environment; writes no file. |
+| `dotgen run [--env] [--project] [--target] -- <command>` | Runs a command with the target's variables (secrets included) in its environment; writes no file. |
 | `dotgen check [project]` | Validates everything without writing: schema, names, conflicts, paths, stale generated files, missing variables and secrets. Exits non-zero on errors. |
 | `dotgen list [project]` | Projects, targets, environments, variables (never values), and ports. |
 | `dotgen get <project> <target> <NAME>` | One variable's metadata: type, length, source, and a short hash for non-secrets. `--reveal` prints non-secret values. |
